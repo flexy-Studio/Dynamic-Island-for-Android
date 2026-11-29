@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Dynamic Island</string>
+    <string name="notification_listener_label">Dynamic Island — Notifications &amp; Media</string>
+    <string name="accessibility_service_label">Dynamic Island — System Overlay</string>
+    <string name="accessibility_service_description">Allows displaying Dynamic Island over the lock screen and notification shade, and tracking timers, sound mode, flashlight, and system indicators.</string>
+    <string name="fgs_channel_name">Dynamic Island Service</string>
+    <string name="fgs_channel_description">Keeps the smooth Dynamic Island system overlay active over other apps</string>
+    <string name="fgs_notification_title">Dynamic Island is active</string>
+    <string name="fgs_notification_text">Showing live notifications, indicators, and media controls</string>
+    <string name="qs_tile_label">Dynamic Island</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Dynamic Island</string>
+    <string name="notification_listener_label">Dynamic Island — уведомления и медиа</string>
+    <string name="accessibility_service_label">Dynamic Island — системный оверлей</string>
+    <string name="accessibility_service_description">Позволяет отображать Dynamic Island поверх экрана блокировки и шторки уведомлений, а также отслеживать таймеры, режимы звука, фонарик и системные индикаторы.</string>
+    <string name="fgs_channel_name">Служба Dynamic Island</string>
+    <string name="fgs_channel_description">Поддерживает плавный системный оверлей Dynamic Island поверх приложений</string>
+    <string name="fgs_notification_title">Dynamic Island активен</string>
+    <string name="fgs_notification_text">Отображение уведомлений, индикаторов и плеера в реальном времени</string>
+    <string name="qs_tile_label">Dynamic Island</string>
+</resources>
