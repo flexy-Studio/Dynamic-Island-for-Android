@@ -17,4 +17,4 @@ local.properties
 .env
 debug.keystore
 *.apk
-public/assets/aistudio/*.pdf
+public/assets/aistudio/
