@@ -89,7 +89,7 @@ class IslandStateEngine(
 
     private var activeReplyAction: NotificationActionItem? = null
     private var hiddenMediaSignature: String? = null
-    private var hiddenNavSignature: String? = null
+    private var hiddenNavKey: String? = null
     private var torchHiddenBySwipe = false
     private val dismissedDownloadIds = mutableSetOf<String>()
     private val hiddenDownloadIds = mutableSetOf<String>()
@@ -214,7 +214,7 @@ class IslandStateEngine(
                 hiddenMediaSignature = null
             }
             if (activeNavigation?.packageName == normalized) {
-                hiddenNavSignature = null
+                hiddenNavKey = null
             }
             activeTimer?.let { timer ->
                 if (timer.packageName == normalized) hiddenTimerIds.remove(timer.id)
@@ -536,7 +536,7 @@ class IslandStateEngine(
         }
         if (activeNavigation?.id == key) {
             activeNavigation = null
-            hiddenNavSignature = null
+            hiddenNavKey = null
             if (isExpanded && _uiState.value.primaryActivity is IslandActivity.Navigation) {
                 isExpanded = false
             }
@@ -576,9 +576,12 @@ class IslandStateEngine(
     }
 
     fun onNavigationUpdated(nav: IslandActivity.Navigation) {
-        val sig = "${nav.distanceText}|${nav.instruction}"
-        if (hiddenNavSignature != null && hiddenNavSignature != sig) {
-            hiddenNavSignature = null
+        if (!nav.isSimulated) {
+            navTestJob?.cancel()
+        }
+        val key = nav.packageName.ifBlank { nav.id }
+        if (activeNavigation?.id != nav.id && hiddenNavKey != null && hiddenNavKey != key) {
+            hiddenNavKey = null
         }
         activeNavigation = nav
         recomputeState()
@@ -611,12 +614,15 @@ class IslandStateEngine(
 
     fun onRealTimerDetected(timer: IslandActivity.Timer) {
         val existing = activeTimer
+        var snapped = false
         activeTimer = if (existing != null && existing.id == timer.id && !existing.isSimulated) {
             val preservedTotal = maxOf(existing.totalMs, timer.totalMs, timer.remainingMs)
+            val diffBig = kotlin.math.abs(existing.remainingMs - timer.remainingMs) >= 1500L
             val resolvedRemaining = if (timer.isPaused ||
                 existing.isPaused != timer.isPaused ||
-                kotlin.math.abs(existing.remainingMs - timer.remainingMs) >= 1500L
+                diffBig
             ) {
+                if (diffBig) snapped = true
                 timer.remainingMs
             } else {
                 existing.remainingMs
@@ -626,9 +632,12 @@ class IslandStateEngine(
                 totalMs = preservedTotal
             )
         } else {
+            snapped = true
             timer
         }
-        ensureTimerTicker()
+        if (snapped || timer.isPaused || existing?.isPaused != timer.isPaused || timerTickerJob?.isActive != true) {
+            ensureTimerTicker()
+        }
         recomputeState()
     }
 
@@ -935,17 +944,21 @@ class IslandStateEngine(
             hiddenScreenRecIds.clear()
             activeScreenRecording = null
             screenRecTickerJob?.cancel()
+            screenRecTickerJob = null
             if (isExpanded && _uiState.value.primaryActivity is IslandActivity.ScreenRecording) {
                 isExpanded = false
             }
         } else {
             val existing = activeScreenRecording
-            activeScreenRecording = if (existing != null && existing.id == recording.id) {
-                recording.copy(durationSec = maxOf(existing.durationSec, recording.durationSec))
+            val sameId = existing != null && existing.id == recording.id
+            activeScreenRecording = if (sameId) {
+                recording.copy(durationSec = maxOf(existing!!.durationSec, recording.durationSec))
             } else {
                 recording
             }
-            ensureScreenRecTicker()
+            if (!sameId || screenRecTickerJob?.isActive != true) {
+                ensureScreenRecTicker()
+            }
         }
         recomputeState()
     }
@@ -956,6 +969,7 @@ class IslandStateEngine(
             hiddenVoiceMemoIds.clear()
             activeVoiceMemo = null
             voiceMemoTickerJob?.cancel()
+            voiceMemoTickerJob = null
             if (isExpanded && _uiState.value.primaryActivity is IslandActivity.VoiceMemo) {
                 isExpanded = false
             }
@@ -975,12 +989,15 @@ class IslandStateEngine(
             }
         } else {
             val existing = activeVoiceMemo
-            activeVoiceMemo = if (existing != null && existing.id == memo.id) {
-                memo.copy(durationSec = maxOf(existing.durationSec, memo.durationSec))
+            val sameId = existing != null && existing.id == memo.id
+            activeVoiceMemo = if (sameId) {
+                memo.copy(durationSec = maxOf(existing!!.durationSec, memo.durationSec))
             } else {
                 memo
             }
-            ensureVoiceMemoTicker()
+            if (!sameId || existing?.isPaused != memo.isPaused || memo.isPaused || voiceMemoTickerJob?.isActive != true) {
+                ensureVoiceMemoTicker()
+            }
         }
         recomputeState()
     }
@@ -1190,7 +1207,7 @@ class IslandStateEngine(
                     navTestJob?.cancel()
                     activeNavigation = null
                 } else {
-                    hiddenNavSignature = "${nav.distanceText}|${nav.instruction}"
+                    hiddenNavKey = nav.packageName.ifBlank { nav.id }
                 }
             }
             activeDownload?.id == activityId -> {
@@ -1683,7 +1700,7 @@ class IslandStateEngine(
         preferredOrderIds.clear()
         isExpanded = false
         hiddenMediaSignature = null
-        hiddenNavSignature = null
+        hiddenNavKey = null
         hiddenDownloadIds.clear()
         hiddenTimerIds.clear()
         hiddenStopwatchIds.clear()
@@ -1736,7 +1753,7 @@ class IslandStateEngine(
     }
 
     fun triggerTestNavigation() {
-        hiddenNavSignature = null
+        hiddenNavKey = null
         navTestJob?.cancel()
         val steps = listOf(
             IslandActivity.Navigation(
@@ -2324,7 +2341,7 @@ class IslandStateEngine(
         val toast = activeToast
         val notif = activeNotification?.takeIf { it in visibleNotifQueue } ?: visibleNotifQueue.firstOrNull()
         val nav = activeNavigation
-            ?.takeUnless { "${it.distanceText}|${it.instruction}" == hiddenNavSignature }
+            ?.takeUnless { it.packageName.ifBlank { it.id } == hiddenNavKey }
             .visibleForApp { it.packageName }
         val screenRec = activeScreenRecording?.takeUnless { it.id in hiddenScreenRecIds }
         val voiceMemo = activeVoiceMemo

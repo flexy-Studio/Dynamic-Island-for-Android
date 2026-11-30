@@ -189,7 +189,7 @@ class IslandAccessibilityService :
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 rootNode?.recycle()
             }
-            if (!pkg.isNullOrBlank() && pkg != "com.android.systemui") {
+            if (!pkg.isNullOrBlank() && pkg != "com.android.systemui" && pkg != packageName) {
                 if (win.isActive) return pkg
                 if (fallbackAppPkg == null) fallbackAppPkg = pkg
             }
@@ -198,7 +198,7 @@ class IslandAccessibilityService :
 
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val eventPkg = event.packageName?.toString()
-            if (!eventPkg.isNullOrBlank() && eventPkg != "com.android.systemui") {
+            if (!eventPkg.isNullOrBlank() && eventPkg != "com.android.systemui" && eventPkg != packageName) {
                 return eventPkg
             }
         }

@@ -532,6 +532,7 @@ class ExampleRobolectricTest {
         engine.triggerTestIncomingCall()
         assertEquals("Tania Castillo", (engine.uiState.value.primaryActivity as IslandActivity.Call).callerName)
 
+        engine.clearAllTestActivities()
         engine.applySettingsForTest(defaults.copy(appLanguage = AppLanguage.EN, hasSelectedLanguage = true))
         engine.triggerTestAlarmSet()
         assertEquals("Alarm", (engine.uiState.value.primaryActivity as IslandActivity.SystemIndicator).title)
@@ -553,8 +554,15 @@ class ExampleRobolectricTest {
             }
         }
 
-        engine.triggerTestIncomingCall()
-        engine.acceptCall()
+        engine.onCallStateChanged(
+            IslandActivity.Call(
+                id = "real_call",
+                callerName = "Alex",
+                callerSubtitle = "mobile",
+                status = CallStatus.ACTIVE,
+                isSimulated = false
+            )
+        )
         assertFalse((engine.uiState.value.primaryActivity as IslandActivity.Call).isMicMuted)
 
         engine.toggleCallMute()

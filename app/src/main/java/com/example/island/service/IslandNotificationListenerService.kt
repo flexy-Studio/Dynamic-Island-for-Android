@@ -11,15 +11,18 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
+import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Chronometer
@@ -50,6 +53,10 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
     private val appLabelCache = LruCache<String, String>(64)
     private val appVisualCache = LruCache<String, AppVisualMeta>(48)
+    private val launchablePackageCache = LruCache<String, Boolean>(64)
+    private val seenPlayingSessionTokens = LinkedHashMap<MediaSession.Token, String>()
+    private var activeScreenRecPkg: String? = null
+    private var activeVoiceMemoPkg: String? = null
     private var lastArtSignature: String? = null
     private var lastArtAccent: Long = 0xFF0A84FF
     private var cachedOutputDeviceName: String = "Speaker"
@@ -76,6 +83,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
     private val voiceRecorderPackages = setOf(
         "com.sec.android.app.voicenote",
+        "com.samsung.android.app.voicenote",
         "com.google.android.apps.recorder",
         "com.android.soundrecorder",
         "com.miui.soundrecorder",
@@ -88,6 +96,8 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
     private val screenRecorderPackages = setOf(
         "com.samsung.android.app.smartcapture",
+        "com.sec.android.app.screenrecorder",
+        "com.samsung.android.app.screenrecorder",
         "com.miui.screenrecorder",
         "com.oplus.screenrecorder",
         "com.coloros.screenrecorder",
@@ -141,8 +151,18 @@ class IslandNotificationListenerService : NotificationListenerService() {
         setOf(
             "android",
             "com.android.systemui",
+            "com.android.bluetooth",
+            "com.google.android.gms",
+            "com.google.android.gsf",
             "com.google.android.googlequicksearchbox",
-            "com.samsung.android.bixby.agent"
+            "com.google.android.projection.gearhead",
+            "com.samsung.android.bixby.agent",
+            "com.samsung.android.bixby.service",
+            "com.samsung.android.mdx",
+            "com.samsung.android.mdx.quickboard",
+            "com.samsung.android.mdx.kit",
+            "com.samsung.android.smartmirroring",
+            "com.samsung.android.audiomirroring"
         )
 
     private val nonMusicTitleKeywords = setOf(
@@ -163,16 +183,49 @@ class IslandNotificationListenerService : NotificationListenerService() {
             null
         }
 
+    private data class NavCandidate(
+        val key: String,
+        val nav: IslandActivity.Navigation,
+        val score: Int
+    )
+
+    private val activeNavCandidates = LinkedHashMap<String, NavCandidate>()
+    private var activeNavKey: String? = null
+
     private val distanceRegex = Regex("""\b\d+([.,]\d+)?\s*(м|км|m|km|ft|mi|yd)\b""", RegexOption.IGNORE_CASE)
+    private val etaLineRegex = Regex(
+        """(\b\d+\s*(мин|ч|час|сек|min|hr|hrs|h|sec)\b|\b\d{1,2}:\d{2}\b|прибыт|arrive|eta)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val hazardLineRegex = Regex(
+        """(камера|радар|дтп|авар|пробк|огранич|превыш|парков|заправ|азс|camera|radar|speed|accident|traffic|parking|fuel)""",
+        RegexOption.IGNORE_CASE
+    )
     private val clockDurationRegex = Regex("""\b(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.,](\d{1,2}))?\b""")
+    private val wallClockPhraseRegex = Regex("""\b(?:в|at|до|until)\s+\d{1,2}:\d{2}\b""", RegexOption.IGNORE_CASE)
+    private val hoursWordRegex = Regex("""(\d+)\s*(?:ч|час\p{L}*|h|hr|hrs|hour\p{L}*)\b""", RegexOption.IGNORE_CASE)
+    private val minsWordRegex = Regex("""(\d+)\s*(?:м|мин\p{L}*|m|min|mins|minute\p{L}*)\b""", RegexOption.IGNORE_CASE)
+    private val secsWordRegex = Regex("""(\d+)\s*(?:с|сек\p{L}*|s|sec|secs|second\p{L}*)\b""", RegexOption.IGNORE_CASE)
     private val navManeuverOrEtaRegex = Regex(
-        """(через|поверн|направо|налево|прямо|развор|съезд|кругов|прибыт|маршрут|остал|мин|час|turn|left|right|straight|exit|roundabout|arrive|eta|min|hr|head|continue|keep|merge)""",
+        """(через|поверн|направо|налево|прямо|развор|съезд|кругов|держитесь|turn|left|right|straight|exit|roundabout|head|continue|keep|merge|ramp|fork)""",
         RegexOption.IGNORE_CASE
     )
     private val navExcludedKeywords = listOf(
         "офлайн", "offline", "загруз", "download", "обновл", "update",
         "поиск", "search", "выбор маршрута", "route overview", "сохран", "saved",
-        "история", "history", "предпросмотр", "preview"
+        "история", "history", "предпросмотр", "preview", "местоположен", "location",
+        "спутник", "gps", "поделиться", "share", "камера", "радар", "дтп",
+        "парков", "parking", "азс", "заправ", "fuel", "пробк", "traffic",
+        "более быстр", "faster route", "альтернатив", "режим вождения", "driving mode",
+        "карта загруж", "оценка", "отзыв", "review"
+    )
+    private val navExcludedChannels = listOf(
+        "location", "background", "offline", "promo", "traffic", "alert",
+        "weather", "parking", "update", "download", "social", "feedback"
+    )
+    private val navEndedKeywords = listOf(
+        "вы прибыли", "вы достигли", "пункт назначения", "arrived at", "you have arrived",
+        "navigation ended", "маршрут заверш"
     )
 
     private val controllerCallback = object : MediaController.Callback() {
@@ -255,11 +308,21 @@ class IslandNotificationListenerService : NotificationListenerService() {
             refreshActiveSessions()
         } catch (_: SecurityException) {
         }
-        // Pick up already-active ongoing notifications (e.g., Samsung Clock timer/stopwatch)
+        // Pick up already-active ongoing/foreground-service/clock/recorder notifications
         try {
             activeNotifications?.forEach { sbn ->
                 val n = sbn?.notification ?: return@forEach
-                if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) {
+                val pkg = sbn.packageName
+                val isOngoingOrService = (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE)) != 0
+                if (isOngoingOrService ||
+                    isClockPackageName(pkg) ||
+                    isScreenRecorderPackage(pkg) ||
+                    isVoiceRecorderPackage(pkg) ||
+                    pkg in navigationPackages ||
+                    n.category == Notification.CATEGORY_NAVIGATION ||
+                    n.category == "stopwatch" ||
+                    n.category == "timer"
+                ) {
                     onNotificationPosted(sbn)
                 }
             }
@@ -289,6 +352,12 @@ class IslandNotificationListenerService : NotificationListenerService() {
         }
         appLabelCache.evictAll()
         appVisualCache.evictAll()
+        launchablePackageCache.evictAll()
+        seenPlayingSessionTokens.clear()
+        activeScreenRecPkg = null
+        activeVoiceMemoPkg = null
+        activeNavCandidates.clear()
+        activeNavKey = null
         detachActiveController()
         engine?.mediaControlDelegate = null
         engine?.notificationDelegate = null
@@ -303,9 +372,10 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val notif = statusBar.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
-        val isSpecialNonMusicMedia = pkg in nonMusicMediaPackages ||
+        val isSpecialNonMusicMedia = isNonMusicPackage(pkg) ||
             notif.category == Notification.CATEGORY_CALL ||
-            notif.category == "stopwatch"
+            notif.category == "stopwatch" ||
+            notif.category == "timer"
         if (notif.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true && !isSpecialNonMusicMedia) {
             refreshActiveSessions()
             return
@@ -313,11 +383,31 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
         val extras = notif.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val bigTitle = extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
         val text = (extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: extras?.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
         val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        val combinedLower = "$title $text $subText".lowercase()
+        val infoText = extras?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
+        val summaryText = extras?.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+        val textLines = extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .orEmpty()
+        val tickerText = notif.tickerText?.toString()?.trim().orEmpty()
+        val channelLower = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notif.channelId.orEmpty().lowercase()
+        } else {
+            ""
+        }
+        val actionsLower = notif.actions
+            ?.mapNotNull { it.title?.toString()?.trim()?.lowercase()?.takeIf { t -> t.isNotEmpty() } }
+            .orEmpty()
+        val combinedLower = (listOf(title, bigTitle, text, subText, infoText, summaryText, tickerText) + textLines)
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .lowercase()
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val isServiceOrOngoing = isOngoing || (notif.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        val usesChronometer = extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true
 
         // Check Quick Share / Nearby Share transfer notifications (including Samsung ShareLive)
         val isQuickSharePkg = pkg == "com.samsung.android.app.sharelive" ||
@@ -358,63 +448,155 @@ class IslandNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        // Check Screen Recording active ongoing notification
-        val isScreenRecNotif = (pkg in screenRecorderPackages || pkg == "com.android.systemui") &&
-            (combinedLower.contains("запись экрана") ||
-                combinedLower.contains("screen recording") ||
-                combinedLower.contains("recording screen") ||
-                combinedLower.contains("идёт запись экрана"))
-        if (isScreenRecNotif && isOngoing) {
-            val stopAction = notif.actions?.firstOrNull {
-                val t = it.title?.toString()?.lowercase().orEmpty()
-                t.contains("стоп") || t.contains("останов") || t.contains("stop")
-            }
-            val elapsedSec = if (notif.`when` > 0L && notif.`when` <= System.currentTimeMillis()) {
-                ((System.currentTimeMillis() - notif.`when`) / 1000L).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            stateEngine.onScreenRecordingUpdated(
-                IslandActivity.ScreenRecording(
-                    id = statusBar.key,
-                    packageName = pkg,
-                    durationSec = elapsedSec,
-                    stopIntent = stopAction?.actionIntent,
-                    isSimulated = false
+        // Check Screen Recording active ongoing/foreground-service notification (including Samsung SmartCapture / One UI)
+        val isScreenRecPkg = isScreenRecorderPackage(pkg)
+        if (isScreenRecPkg || pkg == "com.android.systemui") {
+            val remoteSnap = extractRemoteClockSnapshot(pkg, notif)
+            val allScreenRecTexts = (listOf(title, bigTitle, text, subText, infoText, summaryText, tickerText) +
+                textLines + remoteSnap.texts + collectExtraStrings(extras))
+                .filter { it.isNotBlank() }
+                .distinct()
+            val fullScreenRecLower = allScreenRecTexts.joinToString(" ").lowercase()
+            val isSavedOrScreenshot = fullScreenRecLower.contains("скриншот") ||
+                fullScreenRecLower.contains("screenshot") ||
+                fullScreenRecLower.contains("снимок экрана сохран") ||
+                fullScreenRecLower.contains("снимок сохран") ||
+                fullScreenRecLower.contains("запись сохранен") ||
+                fullScreenRecLower.contains("запись экрана сохранен") ||
+                fullScreenRecLower.contains("recording saved") ||
+                fullScreenRecLower.contains("нажмите для просмотра") ||
+                fullScreenRecLower.contains("tap to view")
+            val hasScreenRecSignal = fullScreenRecLower.contains("запись экрана") ||
+                fullScreenRecLower.contains("запись видео с экрана") ||
+                fullScreenRecLower.contains("идет запись") ||
+                fullScreenRecLower.contains("идёт запись") ||
+                fullScreenRecLower.contains("screen recording") ||
+                fullScreenRecLower.contains("recording screen") ||
+                fullScreenRecLower.contains("screen recorder") ||
+                channelLower.contains("screen_record") ||
+                channelLower.contains("screenrecord") ||
+                channelLower.contains("screen_rec") ||
+                (isScreenRecPkg && (channelLower.contains("record") ||
+                    actionsLower.any {
+                        it.contains("стоп") || it.contains("останов") || it.contains("stop") ||
+                            it.contains("пауза") || it.contains("pause")
+                    } ||
+                    remoteSnap.chronometerBaseMs != null ||
+                    usesChronometer ||
+                    isServiceOrOngoing))
+            val isActiveScreenRec = !isSavedOrScreenshot &&
+                hasScreenRecSignal &&
+                (isServiceOrOngoing || remoteSnap.chronometerBaseMs != null || usesChronometer)
+
+            if (isActiveScreenRec) {
+                val stopAction = notif.actions?.firstOrNull {
+                    val t = it.title?.toString()?.lowercase().orEmpty()
+                    t.contains("стоп") || t.contains("останов") || t.contains("stop")
+                }
+                val elapsedSec = resolveElapsedSeconds(
+                    notif = notif,
+                    remoteBase = remoteSnap.chronometerBaseMs,
+                    textCandidates = allScreenRecTexts
                 )
-            )
-            return
+                activeScreenRecPkg = pkg
+                stateEngine.onScreenRecordingUpdated(
+                    IslandActivity.ScreenRecording(
+                        id = statusBar.key,
+                        packageName = pkg,
+                        durationSec = elapsedSec,
+                        stopIntent = stopAction?.actionIntent,
+                        isSimulated = false
+                    )
+                )
+                return
+            } else if (isScreenRecPkg && activeScreenRecPkg == pkg && isSavedOrScreenshot) {
+                activeScreenRecPkg = null
+                stateEngine.onScreenRecordingUpdated(null)
+            }
         }
 
-        // Check Voice Memo / Dictaphone ongoing notification
-        val isVoiceMemoNotif = (pkg in voiceRecorderPackages && isOngoing) ||
-            (isOngoing && (combinedLower.contains("диктофон") ||
+        // Check Voice Memo / Dictaphone ongoing/foreground-service notification (including Samsung Voice Recorder)
+        val isVoiceRecPkg = isVoiceRecorderPackage(pkg)
+        val voiceRecHeuristic = isServiceOrOngoing && (
+            combinedLower.contains("диктофон") ||
                 combinedLower.contains("запись голоса") ||
                 combinedLower.contains("voice memo") ||
-                combinedLower.contains("voice recorder")))
-        if (isVoiceMemoNotif) {
-            val stopAction = notif.actions?.firstOrNull {
-                val t = it.title?.toString()?.lowercase().orEmpty()
-                t.contains("стоп") || t.contains("останов") || t.contains("сохран") || t.contains("stop") || t.contains("save")
-            }
-            val elapsedSec = if (notif.`when` > 0L && notif.`when` <= System.currentTimeMillis()) {
-                ((System.currentTimeMillis() - notif.`when`) / 1000L).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            stateEngine.onVoiceMemoUpdated(
-                IslandActivity.VoiceMemo(
-                    id = statusBar.key,
-                    label = resolveAppLabel(pkg).ifBlank { "Voice Recorder" },
-                    packageName = pkg,
-                    durationSec = elapsedSec,
-                    isPaused = combinedLower.contains("пауз") || combinedLower.contains("paused"),
-                    stopIntent = stopAction?.actionIntent,
-                    contentIntent = notif.contentIntent,
-                    isSimulated = false
-                )
+                combinedLower.contains("voice recorder")
             )
-            return
+        if (isVoiceRecPkg || voiceRecHeuristic) {
+            val remoteSnap = extractRemoteClockSnapshot(pkg, notif)
+            val allVoiceTexts = (listOf(title, bigTitle, text, subText, infoText, summaryText, tickerText) +
+                textLines + remoteSnap.texts + collectExtraStrings(extras))
+                .filter { it.isNotBlank() }
+                .distinct()
+            val fullVoiceLower = allVoiceTexts.joinToString(" ").lowercase()
+            val isSavedOrFinished = fullVoiceLower.contains("сохранен") ||
+                fullVoiceLower.contains("saved") ||
+                fullVoiceLower.contains("запись завершена") ||
+                fullVoiceLower.contains("recording completed")
+            val isPlaybackOnly = !fullVoiceLower.contains("запис") &&
+                !fullVoiceLower.contains("record") &&
+                (fullVoiceLower.contains("воспроизвед") ||
+                    fullVoiceLower.contains("playing") ||
+                    extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true)
+            val hasVoiceRecSignal = !isSavedOrFinished && !isPlaybackOnly && (
+                fullVoiceLower.contains("запис") ||
+                    fullVoiceLower.contains("record") ||
+                    fullVoiceLower.contains("диктофон") ||
+                    fullVoiceLower.contains("voice") ||
+                    fullVoiceLower.contains("пауз") ||
+                    fullVoiceLower.contains("pause") ||
+                    fullVoiceLower.contains("приостанов") ||
+                    channelLower.contains("record") ||
+                    channelLower.contains("voice") ||
+                    channelLower.contains("memo") ||
+                    channelLower.contains("ongoing") ||
+                    actionsLower.any {
+                        it.contains("стоп") || it.contains("останов") || it.contains("сохран") ||
+                            it.contains("пауз") || it.contains("возобнов") || it.contains("продолж") ||
+                            it.contains("stop") || it.contains("save") || it.contains("pause") || it.contains("resume")
+                    } ||
+                    remoteSnap.chronometerBaseMs != null ||
+                    usesChronometer ||
+                    isServiceOrOngoing
+                )
+
+            if (hasVoiceRecSignal && (isServiceOrOngoing || remoteSnap.chronometerBaseMs != null || usesChronometer)) {
+                val stopAction = notif.actions?.firstOrNull {
+                    val t = it.title?.toString()?.lowercase().orEmpty()
+                    t.contains("стоп") || t.contains("останов") || t.contains("сохран") || t.contains("stop") || t.contains("save")
+                }
+                val hasResume = actionsLower.any {
+                    it.contains("возобнов") || it.contains("продолж") || it.contains("resume") || it.contains("continue")
+                }
+                val hasPause = actionsLower.any { it.contains("пауз") || it.contains("pause") }
+                val isPaused = (hasResume && !hasPause) ||
+                    fullVoiceLower.contains("пауз") ||
+                    fullVoiceLower.contains("paused") ||
+                    fullVoiceLower.contains("приостанов")
+                val elapsedSec = resolveElapsedSeconds(
+                    notif = notif,
+                    remoteBase = remoteSnap.chronometerBaseMs,
+                    textCandidates = allVoiceTexts
+                )
+                activeVoiceMemoPkg = pkg
+                stateEngine.onVoiceMemoUpdated(
+                    IslandActivity.VoiceMemo(
+                        id = statusBar.key,
+                        label = resolveAppLabel(pkg).ifBlank { "Voice Recorder" },
+                        packageName = pkg,
+                        durationSec = elapsedSec,
+                        isPaused = isPaused,
+                        stopIntent = stopAction?.actionIntent,
+                        contentIntent = notif.contentIntent,
+                        isSimulated = false
+                    )
+                )
+                return
+            } else if (isVoiceRecPkg && activeVoiceMemoPkg == pkg && isSavedOrFinished) {
+                activeVoiceMemoPkg = null
+                stateEngine.onVoiceMemoUpdated(null, showSavedToast = true)
+            }
         }
 
         val progressMax = extras?.getInt(Notification.EXTRA_PROGRESS_MAX, 0) ?: 0
@@ -426,49 +608,18 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val isNavigationApp = pkg in navigationPackages ||
             notif.category == Notification.CATEGORY_NAVIGATION
         if (isNavigationApp) {
-            val combined = "$title $text $subText"
-            val hasExcludedKeyword = navExcludedKeywords.any { combinedLower.contains(it) }
-            val hasDistance = distanceRegex.containsMatchIn(combined)
-            val isActiveTurnByTurn = isOngoing &&
-                !hasExcludedKeyword &&
-                !hasProgress &&
-                (hasDistance || (notif.category == Notification.CATEGORY_NAVIGATION &&
-                    navManeuverOrEtaRegex.containsMatchIn(combined)))
-            if (!isActiveTurnByTurn) {
-                stateEngine.onNotificationRemoved(statusBar.key)
-                if (isOngoing && !hasProgress) {
-                    return
-                }
-            } else {
-                val distanceMatch = distanceRegex.find(combined)?.value ?: "Route"
-                val instruction = text.ifBlank { title }.ifBlank { "Follow route" }
-                val maneuverBitmap = try {
-                    val large = notif.getLargeIcon()?.loadDrawable(this)
-                    val small = notif.smallIcon?.loadDrawable(this)
-                    BitmapUtils.drawableToBitmap(large ?: small, maxSizePx = 96)
-                } catch (_: Throwable) {
-                    null
-                }
-                val isYandex = pkg.contains("yandex")
-                val navAccent = if (isYandex) 0xFFFF3B30 else 0xFF30D158
-
-                stateEngine.onNavigationUpdated(
-                    IslandActivity.Navigation(
-                        id = statusBar.key,
-                        appName = resolveAppLabel(pkg),
-                        packageName = pkg,
-                        distanceText = distanceMatch,
-                        instruction = instruction,
-                        etaText = subText.ifBlank { title.takeIf { it != instruction }.orEmpty() },
-                        direction = inferDirection(combined),
-                        maneuverIcon = maneuverBitmap,
-                        accentColorArgb = navAccent,
-                        contentIntent = notif.contentIntent,
-                        isSimulated = false
-                    )
-                )
-                return
-            }
+            val handledNav = handleNavigationNotification(
+                statusBar = statusBar,
+                notif = notif,
+                pkg = pkg,
+                title = title,
+                text = text,
+                subText = subText,
+                isOngoing = isOngoing,
+                hasProgress = hasProgress,
+                stateEngine = stateEngine
+            )
+            if (handledNav) return
         }
 
         // Check for real Download / File Progress notifications
@@ -499,16 +650,13 @@ class IslandNotificationListenerService : NotificationListenerService() {
         }
 
         // Check for real Clock / Countdown Timer & Stopwatch notifications (Google + Samsung One UI Clock)
-        val isClockPackage = pkg in clockPackages ||
-            pkg.contains("deskclock") ||
-            pkg.contains("clockpackage") ||
-            pkg.contains(".clock") ||
+        val isClockPackage = isClockPackageName(pkg) ||
             notif.category == "stopwatch" ||
-            (notif.category == Notification.CATEGORY_ALARM &&
-                extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true)
-        val usesChronometer = extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true
+            notif.category == "timer" ||
+            (notif.category == Notification.CATEGORY_ALARM && usesChronometer)
         val chronometerCountDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            extras?.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false) == true
+            extras?.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false) == true ||
+                extras?.getBoolean("android.chronometerCountDown", false) == true
         } else {
             false
         }
@@ -518,9 +666,14 @@ class IslandNotificationListenerService : NotificationListenerService() {
                 notif = notif,
                 pkg = pkg,
                 title = title,
+                bigTitle = bigTitle,
                 text = text,
                 subText = subText,
+                infoText = infoText,
+                summaryText = summaryText,
+                textLines = textLines,
                 isOngoing = isOngoing,
+                isServiceOrOngoing = isServiceOrOngoing,
                 usesChronometer = usesChronometer,
                 chronometerCountDown = chronometerCountDown,
                 stateEngine = stateEngine
@@ -528,7 +681,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
             if (handledClock) return
         }
 
-        if (isOngoing && notif.category != Notification.CATEGORY_CALL) {
+        if (isServiceOrOngoing && notif.category != Notification.CATEGORY_CALL) {
             return
         }
 
@@ -574,13 +727,194 @@ class IslandNotificationListenerService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
         val stateEngine = engine ?: (applicationContext as? DynamicIslandApp)?.islandStateEngine ?: return
+        if (activeNavCandidates.remove(key) != null) {
+            publishBestNavigationCandidate(stateEngine, removedKey = key)
+        }
         stateEngine.onNotificationRemoved(key)
         val removedPkg = sbn.packageName
+        if (removedPkg == activeScreenRecPkg) activeScreenRecPkg = null
+        if (removedPkg == activeVoiceMemoPkg) activeVoiceMemoPkg = null
+        val (_, activeMediaPkgs) = getActiveMediaNotificationInfo()
+        if (removedPkg !in activeMediaPkgs) {
+            seenPlayingSessionTokens.entries.removeAll { it.value == removedPkg }
+        }
         if ((activeController != null && removedPkg == activeController?.packageName) ||
             sbn.notification?.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
         ) {
             refreshActiveSessions()
         }
+    }
+
+    private fun handleNavigationNotification(
+        statusBar: StatusBarNotification,
+        notif: Notification,
+        pkg: String,
+        title: String,
+        text: String,
+        subText: String,
+        isOngoing: Boolean,
+        hasProgress: Boolean,
+        stateEngine: IslandStateEngine
+    ): Boolean {
+        val channelLower = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notif.channelId.orEmpty().lowercase()
+        } else {
+            ""
+        }
+        val remoteTexts = extractRemoteClockSnapshot(pkg, notif).texts
+        val orderedFields = (listOf(title, text) + remoteTexts + listOf(subText))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val combinedText = orderedFields.joinToString(" ")
+        val combinedLower = combinedText.lowercase()
+        val actionsLower = notif.actions
+            ?.mapNotNull { it.title?.toString()?.trim()?.lowercase()?.takeIf { t -> t.isNotEmpty() } }
+            .orEmpty()
+
+        val hasEnded = navEndedKeywords.any { combinedLower.contains(it) }
+        val hasExcludedChannel = navExcludedChannels.any { channelLower.contains(it) }
+        val hasExcludedKeyword = navExcludedKeywords.any { combinedLower.contains(it) }
+        val hasExitAction = actionsLower.any {
+            it.contains("выход") || it.contains("заверш") || it.contains("останов") ||
+                it.contains("стоп") || it.contains("exit") || it.contains("stop") || it.contains("end")
+        }
+        val isNavCategory = notif.category == Notification.CATEGORY_NAVIGATION
+        val isNavChannel = channelLower.contains("nav") ||
+            channelLower.contains("маршрут") ||
+            channelLower.contains("навигац")
+
+        val turnDistance = extractTurnDistance(title, text, subText, remoteTexts)
+        val hasManeuverWord = navManeuverOrEtaRegex.containsMatchIn(combinedText)
+
+        val isActiveTurnByTurn = isOngoing &&
+            !hasProgress &&
+            !hasEnded &&
+            !hasExcludedChannel &&
+            !hasExcludedKeyword &&
+            (isNavCategory || hasExitAction || isNavChannel || (turnDistance != null && hasManeuverWord))
+
+        if (!isActiveTurnByTurn) {
+            val wasCandidate = activeNavCandidates.remove(statusBar.key) != null
+            if (wasCandidate) {
+                publishBestNavigationCandidate(stateEngine, removedKey = statusBar.key)
+            } else {
+                stateEngine.onNotificationRemoved(statusBar.key)
+            }
+            // Prevent ongoing GPS/tile/preview notifications from Maps from leaking into Downloads or toast spam
+            return isOngoing || hasProgress || hasExcludedChannel || hasEnded
+        }
+
+        val etaText = orderedFields.firstOrNull { etaLineRegex.containsMatchIn(it) }
+            ?: subText.takeIf { it.isNotBlank() && it != turnDistance }.orEmpty()
+
+        val instruction = orderedFields.firstOrNull { line ->
+            line != turnDistance &&
+                line != etaText &&
+                !hazardLineRegex.containsMatchIn(line)
+        } ?: text.ifBlank { title }.ifBlank { "Follow route" }
+
+        val resolvedDistance = turnDistance ?: "On route"
+
+        // Never fall back to smallIcon (which is the generic Maps pin/logo).
+        // Only use largeIcon for Google Maps / Waze when it carries a genuine turn arrow bitmap.
+        val supportsLargeTurnBitmap = pkg == "com.google.android.apps.maps" || pkg == "com.waze"
+        val maneuverBitmap = if (supportsLargeTurnBitmap && isNavCategory) {
+            try {
+                notif.getLargeIcon()?.loadDrawable(this)?.let { drawable ->
+                    BitmapUtils.drawableToBitmap(drawable, maxSizePx = 96)
+                        ?.let(BitmapUtils::ensureVisibleOnDark)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+
+        val isYandex = pkg.contains("yandex")
+        val navAccent = if (isYandex) 0xFFFF3B30 else 0xFF30D158
+
+        val directionSource = if (navManeuverOrEtaRegex.containsMatchIn(instruction)) {
+            instruction
+        } else {
+            orderedFields.filterNot { it == etaText || hazardLineRegex.containsMatchIn(it) }.joinToString(" ")
+        }
+
+        val nav = IslandActivity.Navigation(
+            id = statusBar.key,
+            appName = resolveAppLabel(pkg),
+            packageName = pkg,
+            distanceText = resolvedDistance,
+            instruction = instruction,
+            etaText = etaText,
+            direction = inferDirection(directionSource),
+            maneuverIcon = maneuverBitmap,
+            accentColorArgb = navAccent,
+            contentIntent = notif.contentIntent,
+            isSimulated = false
+        )
+
+        var score = 0
+        if (isNavCategory) score += 10
+        if (hasExitAction) score += 8
+        if (isNavChannel) score += 5
+        if (maneuverBitmap != null) score += 4
+        if (turnDistance != null) score += 4
+        if (hasManeuverWord) score += 2
+
+        activeNavCandidates[statusBar.key] = NavCandidate(
+            key = statusBar.key,
+            nav = nav,
+            score = score
+        )
+        publishBestNavigationCandidate(stateEngine, removedKey = null)
+        return true
+    }
+
+    private fun extractTurnDistance(
+        title: String,
+        text: String,
+        subText: String,
+        remoteTexts: List<String>
+    ): String? {
+        val prioritized = (listOf(title, text) + remoteTexts + listOf(subText))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        // First pass: look in non-ETA, non-hazard fields (next maneuver distance)
+        for (line in prioritized) {
+            if (etaLineRegex.containsMatchIn(line) || hazardLineRegex.containsMatchIn(line)) continue
+            distanceRegex.find(line)?.value?.let { return it }
+        }
+
+        // Second pass: if title/text merges distance with ETA (excluding subText total-route summary), extract first distance
+        for (line in listOf(title, text) + remoteTexts) {
+            if (line.isBlank() || hazardLineRegex.containsMatchIn(line)) continue
+            distanceRegex.find(line)?.value?.let { return it }
+        }
+        return null
+    }
+
+    private fun publishBestNavigationCandidate(
+        stateEngine: IslandStateEngine,
+        removedKey: String?
+    ) {
+        if (activeNavCandidates.isEmpty()) {
+            val prevKey = activeNavKey
+            activeNavKey = null
+            if (removedKey != null) stateEngine.onNotificationRemoved(removedKey)
+            if (prevKey != null && prevKey != removedKey) stateEngine.onNotificationRemoved(prevKey)
+            return
+        }
+
+        val currentBest = activeNavKey?.let { activeNavCandidates[it] }
+        val best = activeNavCandidates.values.maxByOrNull { it.score }!!
+        // Keep current active key on ties so secondary notifications never flip-flop distances
+        val chosen = if (currentBest != null && currentBest.score >= best.score) currentBest else best
+        activeNavKey = chosen.key
+        stateEngine.onNavigationUpdated(chosen.nav)
     }
 
     private fun resolveAppLabel(packageName: String): String {
@@ -643,6 +977,71 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val chronometerCountDown: Boolean?
     )
 
+    private fun isClockPackageName(pkg: String): Boolean {
+        if (pkg in clockPackages) return true
+        val lower = pkg.lowercase()
+        return lower.contains("deskclock") || lower.contains("clockpackage") || lower.contains(".clock")
+    }
+
+    private fun isScreenRecorderPackage(pkg: String): Boolean {
+        if (pkg in screenRecorderPackages) return true
+        val lower = pkg.lowercase()
+        return lower.contains("screenrec") || lower.contains("smartcapture") || lower.contains("screen.recorder")
+    }
+
+    private fun isVoiceRecorderPackage(pkg: String): Boolean {
+        if (pkg in voiceRecorderPackages) return true
+        val lower = pkg.lowercase()
+        return lower.contains("voicenote") || lower.contains("voicerecorder") || lower.contains("soundrecorder")
+    }
+
+    private fun collectExtraStrings(extras: Bundle?): List<String> {
+        if (extras == null) return emptyList()
+        val out = mutableListOf<String>()
+        try {
+            for (key in extras.keySet()) {
+                val value = @Suppress("DEPRECATION") extras.get(key)
+                when (value) {
+                    is CharSequence -> {
+                        val s = value.toString().trim()
+                        if (s.isNotEmpty() && s.length <= 160) out.add(s)
+                    }
+                    is Array<*> -> {
+                        value.forEach { item ->
+                            if (item is CharSequence) {
+                                val s = item.toString().trim()
+                                if (s.isNotEmpty() && s.length <= 160) out.add(s)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out.distinct()
+    }
+
+    private fun resolveElapsedSeconds(
+        notif: Notification,
+        remoteBase: Long?,
+        textCandidates: List<String>
+    ): Long {
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (remoteBase != null) {
+            if (remoteBase > 1_000_000_000_000L && remoteBase in 1L..nowWall) {
+                return ((nowWall - remoteBase) / 1000L).coerceAtLeast(0L)
+            }
+            if (remoteBase in 1L..nowElapsed) {
+                return ((nowElapsed - remoteBase) / 1000L).coerceAtLeast(0L)
+            }
+        }
+        if (notif.`when` in 1L..nowWall) {
+            return ((nowWall - notif.`when`) / 1000L).coerceAtLeast(0L)
+        }
+        return (parseClockDurationMs(textCandidates)?.div(1000L) ?: 0L).coerceAtLeast(0L)
+    }
+
     private fun extractRemoteClockSnapshot(pkg: String, notif: Notification): RemoteClockSnapshot {
         val remoteCandidates = listOfNotNull(
             notif.bigContentView,
@@ -658,36 +1057,52 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
         val pkgCtx = runCatching {
             createPackageContext(pkg, Context.CONTEXT_IGNORE_SECURITY)
-        }.getOrNull() ?: return RemoteClockSnapshot(emptyList(), null, null)
+        }.getOrNull()
+        val contextCandidates = listOfNotNull(
+            pkgCtx?.let { ContextThemeWrapper(it, android.R.style.Theme_DeviceDefault_DayNight) },
+            pkgCtx,
+            ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_DayNight)
+        )
 
         for (rv: RemoteViews in remoteCandidates) {
-            try {
-                val root = rv.apply(pkgCtx, FrameLayout(pkgCtx))
-                val stack = ArrayDeque<View>()
-                stack.addLast(root)
-                while (stack.isNotEmpty()) {
-                    val v = stack.removeLast()
-                    when (v) {
-                        is Chronometer -> {
-                            if (baseMs == null) {
-                                baseMs = v.base
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            var inflated = false
+            for (ctx in contextCandidates) {
+                try {
+                    val root = rv.apply(ctx, FrameLayout(ctx))
+                    inflated = true
+                    val stack = ArrayDeque<View>()
+                    stack.addLast(root)
+                    while (stack.isNotEmpty()) {
+                        val v = stack.removeLast()
+                        when (v) {
+                            is Chronometer -> {
+                                if (baseMs == null) {
+                                    baseMs = v.base
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isCountDown == null) {
                                     isCountDown = v.isCountDown
                                 }
+                                v.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(texts::add)
                             }
-                            v.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(texts::add)
+                            is TextView -> {
+                                v.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(texts::add)
+                            }
                         }
-                        is TextView -> {
-                            v.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(texts::add)
+                        if (v is ViewGroup) {
+                            for (i in 0 until v.childCount) {
+                                stack.addLast(v.getChildAt(i))
+                            }
                         }
                     }
-                    if (v is ViewGroup) {
-                        for (i in 0 until v.childCount) {
-                            stack.addLast(v.getChildAt(i))
-                        }
-                    }
+                    break
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
+            }
+            if (!inflated || baseMs == null || texts.isEmpty()) {
+                extractRemoteActionsFallback(rv, texts)?.let { (fallbackBase, fallbackCountDown) ->
+                    if (baseMs == null) baseMs = fallbackBase
+                    if (isCountDown == null) isCountDown = fallbackCountDown
+                }
             }
         }
         return RemoteClockSnapshot(
@@ -697,22 +1112,101 @@ class IslandNotificationListenerService : NotificationListenerService() {
         )
     }
 
+    private fun extractRemoteActionsFallback(
+        rv: RemoteViews,
+        textsOut: MutableList<String>
+    ): Pair<Long?, Boolean?>? {
+        return try {
+            val actionsField = RemoteViews::class.java.getDeclaredField("mActions")
+            actionsField.isAccessible = true
+            val actions = actionsField.get(rv) as? List<*> ?: return null
+            var baseMs: Long? = null
+            var countDown: Boolean? = null
+            for (action in actions) {
+                if (action == null) continue
+                val methodName = readObjectField(action, "methodName") as? String ?: continue
+                val value = readObjectField(action, "value")
+                when (methodName) {
+                    "setText", "setTextAsync" -> {
+                        (value as? CharSequence)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(textsOut::add)
+                    }
+                    "setBase" -> {
+                        val b = (value as? Number)?.toLong()
+                        if (b != null && b > 0L && baseMs == null) baseMs = b
+                    }
+                    "setCountDown" -> {
+                        val cd = value as? Boolean
+                        if (cd != null && countDown == null) countDown = cd
+                    }
+                }
+            }
+            baseMs to countDown
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readObjectField(target: Any, fieldName: String): Any? {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                val field = cls.getDeclaredField(fieldName)
+                field.isAccessible = true
+                return field.get(target)
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            } catch (_: Throwable) {
+                return null
+            }
+        }
+        return null
+    }
+
     private fun parseClockDurationMs(candidates: List<String>): Long? {
         for (raw in candidates) {
             val lower = raw.lowercase()
             if (lower.contains("am") || lower.contains("pm")) continue
-            val match = clockDurationRegex.find(raw) ?: continue
-            val g1 = match.groupValues[1].toLongOrNull() ?: continue
-            val g2 = match.groupValues[2].toLongOrNull() ?: continue
-            val g3 = match.groupValues[3].toLongOrNull()
-            val millis = if (g3 != null) {
-                (g1 * 3600L + g2 * 60L + g3) * 1000L
-            } else {
-                (g1 * 60L + g2) * 1000L
+            if (lower.contains("заверш") ||
+                lower.contains("оконч") ||
+                lower.contains("finish") ||
+                lower.contains("ends at") ||
+                wallClockPhraseRegex.containsMatchIn(raw)
+            ) {
+                continue
             }
-            return millis
+            val match = clockDurationRegex.find(raw)
+            if (match != null) {
+                val g1 = match.groupValues[1].toLongOrNull() ?: continue
+                val g2 = match.groupValues[2].toLongOrNull() ?: continue
+                val g3 = match.groupValues[3].toLongOrNull()
+                return if (g3 != null) {
+                    (g1 * 3600L + g2 * 60L + g3) * 1000L
+                } else {
+                    (g1 * 60L + g2) * 1000L
+                }
+            }
+        }
+        for (raw in candidates) {
+            val lower = raw.lowercase()
+            if (lower.contains("заверш") || lower.contains("оконч") || lower.contains("finish")) continue
+            val h = hoursWordRegex.find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val m = minsWordRegex.find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val s = secsWordRegex.find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val totalSec = h * 3600L + m * 60L + s
+            if (totalSec > 0L) {
+                return totalSec * 1000L
+            }
         }
         return null
+    }
+
+    private fun remainingFromFutureTimestamp(base: Long?, nowWall: Long, nowElapsed: Long): Long? {
+        if (base == null || base <= 0L) return null
+        return if (base > 1_000_000_000_000L) {
+            if (base > nowWall + 500L) (base - nowWall).coerceAtLeast(1000L) else null
+        } else {
+            if (base > nowElapsed + 500L) (base - nowElapsed).coerceAtLeast(1000L) else null
+        }
     }
 
     private fun handleClockNotification(
@@ -720,9 +1214,14 @@ class IslandNotificationListenerService : NotificationListenerService() {
         notif: Notification,
         pkg: String,
         title: String,
+        bigTitle: String,
         text: String,
         subText: String,
+        infoText: String,
+        summaryText: String,
+        textLines: List<String>,
         isOngoing: Boolean,
+        isServiceOrOngoing: Boolean,
         usesChronometer: Boolean,
         chronometerCountDown: Boolean,
         stateEngine: IslandStateEngine
@@ -734,8 +1233,14 @@ class IslandNotificationListenerService : NotificationListenerService() {
             ""
         }
         val tickerText = notif.tickerText?.toString()?.trim().orEmpty()
-        val textCandidates = (remoteSnapshot.texts + listOf(text, title, subText, tickerText))
+        val extraStrings = collectExtraStrings(notif.extras)
+        val textCandidates = (remoteSnapshot.texts +
+            listOf(text, title, bigTitle, infoText, summaryText, tickerText) +
+            textLines +
+            extraStrings +
+            listOf(subText))
             .filter { it.isNotBlank() }
+            .distinct()
         val statusTextLower = textCandidates.joinToString(" ").lowercase()
         val actionsLower = notif.actions
             ?.mapNotNull { it.title?.toString()?.trim()?.lowercase()?.takeIf { t -> t.isNotEmpty() } }
@@ -744,31 +1249,47 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val remoteBase = remoteSnapshot.chronometerBaseMs
+        val remoteRemaining = remainingFromFutureTimestamp(remoteBase, nowWall, nowElapsed)
+        val whenRemaining = if (notif.`when` > nowWall + 500L && !channelLower.contains("alarm")) {
+            (notif.`when` - nowWall).coerceAtLeast(1000L)
+        } else {
+            null
+        }
+        val hasLapOrReset = actionsLower.any { it.contains("круг") || it.contains("lap") }
+        val hasCancelAction = actionsLower.any { it.contains("отмен") || it.contains("cancel") || it.contains("удал") }
+        val isAlarmContext = channelLower.contains("alarm") ||
+            notif.category == Notification.CATEGORY_ALARM ||
+            statusTextLower.contains("будильник") ||
+            statusTextLower.contains("alarm")
 
         val isTimerHint = (usesChronometer && chronometerCountDown) ||
             remoteSnapshot.chronometerCountDown == true ||
+            notif.category == "timer" ||
             channelLower.contains("timer") ||
             statusTextLower.contains("таймер") ||
             statusTextLower.contains("timer") ||
-            actionsLower.any {
-                it.contains("+1") || it.contains("+ 1") || it.contains("перезапуск") || it.contains("restart")
-            } ||
-            (remoteBase != null && remoteBase > nowElapsed + 500L)
+            (!isAlarmContext && (
+                statusTextLower.contains("осталось") ||
+                    statusTextLower.contains("remaining") ||
+                    actionsLower.any {
+                        it.contains("+1") || it.contains("+ 1") || it.contains("перезапуск") || it.contains("restart")
+                    } ||
+                    (hasCancelAction && !hasLapOrReset) ||
+                    remoteRemaining != null ||
+                    whenRemaining != null
+                ))
 
-        val isStopwatchHint = !isTimerHint && (
+        val isStopwatchHint = !isTimerHint && !isAlarmContext && (
             notif.category == "stopwatch" ||
                 channelLower.contains("stopwatch") ||
                 statusTextLower.contains("секундомер") ||
                 statusTextLower.contains("stopwatch") ||
                 actionsLower.any { it.contains("круг") || it.contains("lap") || it.contains("сброс") || it.contains("reset") } ||
-                (usesChronometer && !chronometerCountDown && isOngoing && !channelLower.contains("alarm")) ||
+                (usesChronometer && !chronometerCountDown && isServiceOrOngoing) ||
                 (remoteSnapshot.chronometerCountDown == false && remoteBase != null && remoteBase <= nowElapsed)
             )
 
         if (!isTimerHint && !isStopwatchHint) {
-            return false
-        }
-        if (channelLower.contains("alarm") && !isTimerHint && !isStopwatchHint) {
             return false
         }
 
@@ -791,9 +1312,17 @@ class IslandNotificationListenerService : NotificationListenerService() {
                 actionsLower.any { it == "откл." || it == "отклонить" || it == "dismiss" }
             if (isRingingOrExpired) {
                 stateEngine.onNotificationRemoved(statusBar.key)
-                return isOngoing
+                return isServiceOrOngoing
             }
-            if (!isOngoing && !usesChronometer && remoteBase == null && !hasResumeAction) {
+            val parsedDuration = parseClockDurationMs(textCandidates)
+            if (!isServiceOrOngoing &&
+                !usesChronometer &&
+                remoteBase == null &&
+                whenRemaining == null &&
+                !hasResumeAction &&
+                !hasPauseAction &&
+                parsedDuration == null
+            ) {
                 return false
             }
 
@@ -804,11 +1333,9 @@ class IslandNotificationListenerService : NotificationListenerService() {
             }
 
             val remainingMs: Long? = when {
-                !isPaused && usesChronometer && chronometerCountDown && notif.`when` > nowWall ->
-                    (notif.`when` - nowWall).coerceAtLeast(1000L)
-                !isPaused && remoteBase != null && remoteBase > nowElapsed ->
-                    (remoteBase - nowElapsed).coerceAtLeast(1000L)
-                else -> parseClockDurationMs(textCandidates)
+                !isPaused && remoteRemaining != null -> remoteRemaining
+                !isPaused && whenRemaining != null -> whenRemaining
+                else -> parsedDuration
             }
 
             if (remainingMs == null || (!isPaused && remainingMs <= 0L)) {
@@ -830,7 +1357,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
             return true
         }
 
-        if (!isOngoing) return false
+        if (!isServiceOrOngoing) return false
 
         val isRunning = when {
             hasResumeAction && !hasPauseAction -> false
@@ -881,9 +1408,49 @@ class IslandNotificationListenerService : NotificationListenerService() {
             lower.contains("voicenote") ||
             lower.contains("soundrecorder") ||
             lower.contains("voicerecorder") ||
+            lower.contains("smartcapture") ||
+            lower.contains("screenrec") ||
             lower.contains("clockpackage") ||
             lower.contains("deskclock") ||
-            lower.contains("ringtone")
+            lower.contains("ringtone") ||
+            lower.contains(".mdx") ||
+            lower.contains("smartmirroring") ||
+            lower.contains("audiomirroring") ||
+            lower.contains("bixby") ||
+            lower.contains("gearhead") ||
+            lower.contains("wearable") ||
+            lower == "com.android.bluetooth" ||
+            lower == "com.google.android.gms"
+    }
+
+    private fun hasLaunchableActivity(pkg: String): Boolean {
+        launchablePackageCache.get(pkg)?.let { return it }
+        val hasLauncher = runCatching {
+            packageManager.getLaunchIntentForPackage(pkg) != null
+        }.getOrDefault(false)
+        launchablePackageCache.put(pkg, hasLauncher)
+        return hasLauncher
+    }
+
+    private fun getActiveMediaNotificationInfo(): Pair<Set<MediaSession.Token>, Set<String>> {
+        val tokens = HashSet<MediaSession.Token>()
+        val pkgs = HashSet<String>()
+        val sbns = runCatching { activeNotifications }.getOrNull() ?: return tokens to pkgs
+        for (sbn in sbns) {
+            val n = sbn?.notification ?: continue
+            val extras = n.extras ?: continue
+            if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+                pkgs.add(sbn.packageName)
+                val token = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)
+                }
+                if (token != null) tokens.add(token)
+            }
+        }
+        return tokens to pkgs
     }
 
     private fun isCallAudioModeActive(): Boolean {
@@ -900,16 +1467,54 @@ class IslandNotificationListenerService : NotificationListenerService() {
         } == true
     }
 
-    private fun isEligibleMusicController(controller: MediaController): Boolean {
+    private fun isEligibleMusicController(
+        controller: MediaController,
+        activeTokens: Set<MediaSession.Token>,
+        activePkgs: Set<String>
+    ): Boolean {
         val stateCode = controller.playbackState?.state ?: PlaybackState.STATE_NONE
-        if (stateCode == PlaybackState.STATE_NONE || stateCode == PlaybackState.STATE_STOPPED) {
+        if (stateCode == PlaybackState.STATE_NONE ||
+            stateCode == PlaybackState.STATE_STOPPED ||
+            stateCode == PlaybackState.STATE_ERROR ||
+            stateCode == PlaybackState.STATE_CONNECTING
+        ) {
+            seenPlayingSessionTokens.remove(controller.sessionToken)
             return false
         }
 
         val pkg = controller.packageName
         if (isNonMusicPackage(pkg)) return false
 
-        val usage = controller.playbackInfo?.audioAttributes?.usage
+        // Reject remote Cast / SmartThings / network-discovered sessions (e.g., TVs on Wi-Fi)
+        val playbackInfo = controller.playbackInfo
+        if (playbackInfo != null && playbackInfo.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) {
+            return false
+        }
+
+        // Reject phantom sessions that cannot open any app or activity
+        if (controller.sessionActivity == null && !hasLaunchableActivity(pkg)) {
+            return false
+        }
+
+        val hasActiveMediaNotif = controller.sessionToken in activeTokens || pkg in activePkgs
+        if (stateCode == PlaybackState.STATE_PLAYING) {
+            seenPlayingSessionTokens[controller.sessionToken] = pkg
+        } else if (stateCode == PlaybackState.STATE_PAUSED) {
+            val wasRecentlyPlaying = controller.sessionToken in seenPlayingSessionTokens
+            if (!hasActiveMediaNotif && !wasRecentlyPlaying) {
+                return false
+            }
+        } else if (stateCode == PlaybackState.STATE_BUFFERING) {
+            val isMusicAudioActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+            if (!hasActiveMediaNotif &&
+                controller.sessionToken !in seenPlayingSessionTokens &&
+                !isMusicAudioActive
+            ) {
+                return false
+            }
+        }
+
+        val usage = playbackInfo?.audioAttributes?.usage
         if (usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
             usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING ||
             usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE ||
@@ -974,7 +1579,11 @@ class IslandNotificationListenerService : NotificationListenerService() {
     }
 
     private fun updateControllers(controllers: List<MediaController>) {
-        val eligible = controllers.filter(::isEligibleMusicController)
+        val (activeTokens, activePkgs) = getActiveMediaNotificationInfo()
+        val activeTokenSet = controllers.mapTo(HashSet()) { it.sessionToken }
+        seenPlayingSessionTokens.keys.retainAll(activeTokenSet)
+
+        val eligible = controllers.filter { isEligibleMusicController(it, activeTokens, activePkgs) }
         val chosen = eligible.firstOrNull {
             val state = it.playbackState?.state
             state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
@@ -987,7 +1596,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
             activeController = chosen
             activeController?.registerCallback(controllerCallback)
         }
-        pushMediaState()
+        pushMediaState(activeTokens, activePkgs)
     }
 
     private fun detachActiveController() {
@@ -998,10 +1607,18 @@ class IslandNotificationListenerService : NotificationListenerService() {
         activeController = null
     }
 
-    private fun pushMediaState() {
+    private fun pushMediaState(
+        preloadedTokens: Set<MediaSession.Token>? = null,
+        preloadedPkgs: Set<String>? = null
+    ) {
         val stateEngine = engine ?: (applicationContext as? DynamicIslandApp)?.islandStateEngine ?: return
         val controller = activeController
-        if (controller == null || !isEligibleMusicController(controller)) {
+        val (activeTokens, activePkgs) = if (preloadedTokens != null && preloadedPkgs != null) {
+            preloadedTokens to preloadedPkgs
+        } else {
+            getActiveMediaNotificationInfo()
+        }
+        if (controller == null || !isEligibleMusicController(controller, activeTokens, activePkgs)) {
             if (controller != null) {
                 detachActiveController()
             }

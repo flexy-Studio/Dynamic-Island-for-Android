@@ -730,9 +730,17 @@ class SystemEventsMonitor(
 
     private fun isCastDisplay(display: Display): Boolean {
         if (display.displayId == Display.DEFAULT_DISPLAY) return false
+        val nameLower = display.name?.lowercase().orEmpty()
+        if (nameLower.contains("screenrec") ||
+            nameLower.contains("smartcapture") ||
+            nameLower.contains("screen capture") ||
+            nameLower.contains("screen_rec") ||
+            nameLower.contains("recorder")
+        ) {
+            return false
+        }
         val flags = display.flags
         val isPresentation = (flags and Display.FLAG_PRESENTATION) != 0
-        val nameLower = display.name?.lowercase().orEmpty()
         return isPresentation ||
             nameLower.contains("cast") ||
             nameLower.contains("wireless") ||
