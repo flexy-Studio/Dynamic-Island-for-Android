@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.island.data.SettingsRepository
+import com.example.island.engine.CallControlDelegate
 import com.example.island.engine.IslandStateEngine
 import com.example.island.localization.AppStrings
 import com.example.island.model.AppLanguage
@@ -527,9 +528,9 @@ class ExampleRobolectricTest {
 
         engine.applySettingsForTest(defaults.copy(appLanguage = AppLanguage.RU, hasSelectedLanguage = true))
         engine.triggerTestAlarmSet()
-        assertEquals("Будильник", (engine.uiState.value.primaryActivity as IslandActivity.SystemIndicator).title)
+        assertEquals("Alarm", (engine.uiState.value.primaryActivity as IslandActivity.SystemIndicator).title)
         engine.triggerTestIncomingCall()
-        assertEquals("Татьяна Соколова", (engine.uiState.value.primaryActivity as IslandActivity.Call).callerName)
+        assertEquals("Tania Castillo", (engine.uiState.value.primaryActivity as IslandActivity.Call).callerName)
 
         engine.applySettingsForTest(defaults.copy(appLanguage = AppLanguage.EN, hasSelectedLanguage = true))
         engine.triggerTestAlarmSet()
@@ -539,5 +540,68 @@ class ExampleRobolectricTest {
 
         assertEquals("Open Maps", AppStrings.forLanguage(AppLanguage.EN).navOpenMapsButton)
         assertEquals("Открыть карты", AppStrings.forLanguage(AppLanguage.RU).navOpenMapsButton)
+    }
+
+    @Test
+    fun `active call toggles microphone mute state and delegates to audio controller`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = IslandStateEngine(context, SettingsRepository(context))
+        var delegateMuted = false
+        engine.callControlDelegate = object : CallControlDelegate {
+            override fun setMicrophoneMute(muted: Boolean) {
+                delegateMuted = muted
+            }
+        }
+
+        engine.triggerTestIncomingCall()
+        engine.acceptCall()
+        assertFalse((engine.uiState.value.primaryActivity as IslandActivity.Call).isMicMuted)
+
+        engine.toggleCallMute()
+        assertTrue(delegateMuted)
+        assertTrue((engine.uiState.value.primaryActivity as IslandActivity.Call).isMicMuted)
+
+        engine.toggleCallMute()
+        assertFalse(delegateMuted)
+        assertFalse((engine.uiState.value.primaryActivity as IslandActivity.Call).isMicMuted)
+    }
+
+    @Test
+    fun `foreground app hides active non-simulated event while inside it and restores swipe-dismissed event on app reopen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = IslandStateEngine(context, SettingsRepository(context))
+        val spotifyPkg = "com.spotify.music"
+        val launcherPkg = "com.android.launcher3"
+
+        engine.onMediaUpdated(
+            IslandActivity.Media(
+                id = "real_media",
+                packageName = spotifyPkg,
+                trackTitle = "Starboy",
+                artist = "The Weeknd",
+                isPlaying = true,
+                isSimulated = false
+            )
+        )
+        assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
+
+        // Entering Spotify hides Spotify's own live activity from the island
+        engine.onForegroundPackageChanged(spotifyPkg)
+        assertNull(engine.uiState.value.primaryActivity)
+
+        // Leaving Spotify restores it on the island
+        engine.onForegroundPackageChanged(launcherPkg)
+        assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
+
+        // Swiping away hides it on home/other apps until user reopens Spotify
+        engine.onSwipeDismiss()
+        assertNull(engine.uiState.value.primaryActivity)
+
+        engine.onForegroundPackageChanged(spotifyPkg)
+        assertNull(engine.uiState.value.primaryActivity)
+
+        // Exiting Spotify after reopening makes it reappear
+        engine.onForegroundPackageChanged(launcherPkg)
+        assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
     }
 }

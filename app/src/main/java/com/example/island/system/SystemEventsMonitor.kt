@@ -28,13 +28,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.view.Display
 import androidx.core.content.ContextCompat
+import com.example.island.engine.CallControlDelegate
 import com.example.island.engine.IslandStateEngine
 import com.example.island.engine.TorchControlDelegate
-import com.example.island.model.AppLanguage
 import com.example.island.model.CallStatus
 import com.example.island.model.IndicatorType
 import com.example.island.model.IslandActivity
@@ -59,9 +60,6 @@ class SystemEventsMonitor(
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
-    private val isEn: Boolean
-        get() = engine.uiState.value.settings.appLanguage == AppLanguage.EN
-
     private var isStarted = false
     private var lastRingerMode: Int = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
     private var lastLowBatteryWarned = false
@@ -76,6 +74,7 @@ class SystemEventsMonitor(
     private var lastWifiConnected: Boolean = false
     private var lastHadInternet: Boolean = true
     private var activeCastDisplayId: Int? = null
+    private var lastUnlockAnimRealtimeMs: Long = 0L
     private val openCameraIds = mutableSetOf<String>()
     private val maxTorchStrengthCache = HashMap<String, Int>(4)
     private val trackedNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
@@ -125,6 +124,15 @@ class SystemEventsMonitor(
         }
     }
 
+    private val callControlDelegate = object : CallControlDelegate {
+        override fun setMicrophoneMute(muted: Boolean) {
+            try {
+                audioManager?.isMicrophoneMute = muted
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             val action = intent?.action ?: return
@@ -144,16 +152,7 @@ class SystemEventsMonitor(
                 PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> handlePowerSaveChanged()
                 Intent.ACTION_USER_PRESENT -> {
                     engine.updateEnvironment(locked = false, screenOff = false)
-                    if (engine.uiState.value.settings.enableUnlockAnimation) {
-                        engine.showSystemIndicator(
-                            IslandActivity.SystemIndicator(
-                                type = IndicatorType.FACE_UNLOCK,
-                                title = if (isEn) "Face ID" else "Разблокировка",
-                                accentColorArgb = 0xFF30D158
-                            ),
-                            durationMs = 2000L
-                        )
-                    }
+                    triggerUnlockIndicatorIfEnabled()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     engine.updateEnvironment(
@@ -162,13 +161,32 @@ class SystemEventsMonitor(
                     )
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    val locked = keyguardManager?.isKeyguardLocked == true
                     engine.updateEnvironment(
-                        locked = keyguardManager?.isKeyguardLocked == true,
+                        locked = locked,
                         screenOff = false
                     )
+                    if (!locked) {
+                        triggerUnlockIndicatorIfEnabled()
+                    }
                 }
             }
         }
+    }
+
+    private fun triggerUnlockIndicatorIfEnabled() {
+        if (!engine.uiState.value.settings.enableUnlockAnimation) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUnlockAnimRealtimeMs < 1500L) return
+        lastUnlockAnimRealtimeMs = now
+        engine.showSystemIndicator(
+            IslandActivity.SystemIndicator(
+                type = IndicatorType.FACE_UNLOCK,
+                title = "Face ID",
+                accentColorArgb = 0xFF30D158
+            ),
+            durationMs = 2000L
+        )
     }
 
     private fun scheduleNetworkEvaluation() {
@@ -200,12 +218,11 @@ class SystemEventsMonitor(
             val display = displayManager?.getDisplay(displayId) ?: return
             if (isCastDisplay(display)) {
                 activeCastDisplayId = displayId
-                val name = display.name?.takeIf { it.isNotBlank() }
-                    ?: if (isEn) "External Display" else "Внешний экран"
+                val name = display.name?.takeIf { it.isNotBlank() } ?: "External Display"
                 engine.onCastStateChanged(
                     active = true,
                     deviceName = name,
-                    appName = if (isEn) "Screen Cast" else "Трансляция",
+                    appName = "Screen Cast",
                     isMiracast = true,
                     id = "display_cast_$displayId",
                     isSimulated = false
@@ -218,7 +235,7 @@ class SystemEventsMonitor(
                 activeCastDisplayId = null
                 engine.onCastStateChanged(
                     active = false,
-                    deviceName = if (isEn) "Screen Cast" else "Трансляция",
+                    deviceName = "Screen Cast",
                     id = "display_cast_$displayId",
                     isSimulated = false
                 )
@@ -278,6 +295,7 @@ class SystemEventsMonitor(
         if (isStarted) return
         isStarted = true
         engine.torchControlDelegate = torchControlDelegate
+        engine.callControlDelegate = callControlDelegate
 
         lastNextAlarmTriggerMs = runCatching { alarmManager?.nextAlarmClock?.triggerTime ?: -1L }.getOrDefault(-1L)
         lastBluetoothEnabled = runCatching { bluetoothManager?.adapter?.isEnabled == true }.getOrDefault(false)
@@ -350,6 +368,7 @@ class SystemEventsMonitor(
         if (!isStarted) return
         isStarted = false
         engine.torchControlDelegate = null
+        engine.callControlDelegate = null
         try {
             context.unregisterReceiver(systemReceiver)
         } catch (_: Throwable) {
@@ -385,7 +404,7 @@ class SystemEventsMonitor(
         engine.showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.CHARGING,
-                title = if (isEn) "Charging" else "Зарядка",
+                title = "Charging",
                 batteryPercent = pct,
                 progress = pct / 100f,
                 accentColorArgb = 0xFF30D158
@@ -425,7 +444,7 @@ class SystemEventsMonitor(
             engine.showSystemIndicator(
                 IslandActivity.SystemIndicator(
                     type = IndicatorType.LOW_BATTERY,
-                    title = if (isEn) "Low Battery" else "Низкий заряд",
+                    title = "Low Battery",
                     batteryPercent = pct,
                     progress = pct / 100f,
                     accentColorArgb = 0xFFFF453A
@@ -444,17 +463,17 @@ class SystemEventsMonitor(
         val indicator = when (mode) {
             AudioManager.RINGER_MODE_SILENT -> IslandActivity.SystemIndicator(
                 type = IndicatorType.SILENT,
-                title = if (isEn) "Silent" else "Без звука",
+                title = "Silent",
                 accentColorArgb = 0xFFFF453A
             )
             AudioManager.RINGER_MODE_VIBRATE -> IslandActivity.SystemIndicator(
                 type = IndicatorType.VIBRATE,
-                title = if (isEn) "Vibrate" else "Вибрация",
+                title = "Vibrate",
                 accentColorArgb = 0xFFFF9F0A
             )
             else -> IslandActivity.SystemIndicator(
                 type = IndicatorType.RINGER_NORMAL,
-                title = if (isEn) "Ring" else "Звук",
+                title = "Ring",
                 accentColorArgb = 0xFF30D158
             )
         }
@@ -513,7 +532,7 @@ class SystemEventsMonitor(
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
         val name = if (canReadBt) {
-            device?.name?.takeIf { it.isNotBlank() } ?: if (isEn) "Headphones" else "Наушники"
+            device?.name?.takeIf { it.isNotBlank() } ?: "Headphones"
         } else {
             "Bluetooth"
         }
@@ -524,7 +543,7 @@ class SystemEventsMonitor(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.BLUETOOTH_CONNECTED,
                 title = name,
-                subtitle = if (isEn) "Connected" else "Подключено",
+                subtitle = "Connected",
                 batteryPercent = batteryExtra,
                 accentColorArgb = 0xFF0A84FF
             ),
@@ -549,7 +568,7 @@ class SystemEventsMonitor(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.BLUETOOTH_DISCONNECTED,
                 title = name,
-                subtitle = if (isEn) "Disconnected" else "Отключено",
+                subtitle = "Disconnected",
                 accentColorArgb = 0xFF8E8E93
             ),
             durationMs = 2400L
@@ -562,8 +581,8 @@ class SystemEventsMonitor(
             engine.showSystemIndicator(
                 IslandActivity.SystemIndicator(
                     type = IndicatorType.BLUETOOTH_CONNECTED,
-                    title = if (isEn) "Headphones" else "Наушники",
-                    subtitle = if (isEn) "Connected" else "Подключено",
+                    title = "Headphones",
+                    subtitle = "Connected",
                     accentColorArgb = 0xFF0A84FF
                 ),
                 durationMs = 2500L
@@ -579,8 +598,8 @@ class SystemEventsMonitor(
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 engine.onCallStateChanged(
                     IslandActivity.Call(
-                        callerName = number?.takeIf { it.isNotBlank() } ?: if (isEn) "Incoming Call" else "Входящий звонок",
-                        callerSubtitle = if (isEn) "mobile" else "мобильный",
+                        callerName = number?.takeIf { it.isNotBlank() } ?: "Incoming Call",
+                        callerSubtitle = "mobile",
                         status = CallStatus.INCOMING,
                         isSimulated = false
                     )
@@ -588,12 +607,14 @@ class SystemEventsMonitor(
             }
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 val existing = engine.uiState.value.primaryActivity as? IslandActivity.Call
+                val mutedNow = runCatching { audioManager?.isMicrophoneMute == true }.getOrDefault(false)
                 engine.onCallStateChanged(
                     IslandActivity.Call(
-                        callerName = existing?.callerName ?: number ?: if (isEn) "Active Call" else "Активный звонок",
-                        callerSubtitle = if (isEn) "Call" else "Звонок",
+                        callerName = existing?.callerName ?: number ?: "Active Call",
+                        callerSubtitle = "Call",
                         status = CallStatus.ACTIVE,
                         startedAtMs = System.currentTimeMillis(),
+                        isMicMuted = mutedNow,
                         isSimulated = false
                     )
                 )

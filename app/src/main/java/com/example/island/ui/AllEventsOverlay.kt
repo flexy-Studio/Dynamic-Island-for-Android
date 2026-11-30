@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,117 +86,66 @@ fun AllEventsFullScreenOverlay(
 ) {
     val activities = state.activeActivities
     val strings = LocalAppStrings.current
+    val dismissInteraction = remember { MutableInteractionSource() }
+
+    val orderedActivities = remember(activities, state.primaryActivity?.id) {
+        val primaryId = state.primaryActivity?.id
+        if (primaryId == null) activities
+        else {
+            val primary = activities.firstOrNull { it.id == primaryId }
+            if (primary == null) activities
+            else listOf(primary) + activities.filter { it.id != primaryId }
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xEB050508),
-                        Color(0xF208090D),
-                        Color(0xF7050508)
-                    )
-                )
+            .background(Color.Transparent)
+            .clickable(
+                interactionSource = dismissInteraction,
+                indication = null,
+                onClick = callbacks::onCloseAllEvents
             )
-            .clickable(onClick = callbacks::onCloseAllEvents)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("all_events_fullscreen_overlay"),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 620.dp)
-                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .widthIn(max = 520.dp)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = state.settings.offsetYdp.coerceAtLeast(10f).dp
+                )
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(ElectricBlue.copy(alpha = 0.18f))
-                            .border(1.dp, ElectricBlue.copy(alpha = 0.4f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Layers,
-                            contentDescription = null,
-                            tint = ElectricBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = strings.allEventsTitle,
-                            color = TextPrimary,
-                            fontSize = 20.sp,
-                            fontFamily = IslandRoundedFontFamily,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (activities.isEmpty()) {
-                                strings.allEventsEmptyHint
-                            } else {
-                                strings.allEventsActiveHint(activities.size)
-                            },
-                            color = TextSecondary,
-                            fontSize = 13.sp,
-                            fontFamily = ManropeFontFamily
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = callbacks::onCloseAllEvents,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(SurfaceCard)
-                        .border(1.dp, GlassBorder, CircleShape)
-                        .testTag("all_events_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = strings.closeEventsContentDesc,
-                        tint = TextPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            if (activities.isEmpty()) {
+            if (orderedActivities.isEmpty()) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = 48.dp),
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(SurfaceCard)
+                            .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.TimerOff,
                             contentDescription = null,
                             tint = TextMuted,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = strings.noActiveEventsBody,
                             color = TextSecondary,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontFamily = ManropeFontFamily,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -203,11 +153,11 @@ fun AllEventsFullScreenOverlay(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(activities, key = { it.id }) { activity ->
+                    items(orderedActivities, key = { it.id }) { activity ->
                         val isPrimary = state.primaryActivity?.id == activity.id
                         val isSecondary = state.secondaryActivity?.id == activity.id
                         EventListCard(

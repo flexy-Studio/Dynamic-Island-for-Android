@@ -67,29 +67,29 @@ enum class IslandEventWidthKey(
     ),
     AIRPLANE(
         storageKey = "airplane",
-        defaultWidthDp = 206f,
-        minWidthDp = 164f,
-        maxWidthDp = 320f,
+        defaultWidthDp = 216f,
+        minWidthDp = 180f,
+        maxWidthDp = 330f,
         titleRu = "Режим полёта",
         subtitleRu = "Самолёт и статус On / Off",
-        titleEn = "Airplane Mode",
+        titleEn = "Airplane",
         subtitleEn = "Plane icon and On / Off status"
     ),
     HOTSPOT(
         storageKey = "hotspot",
-        defaultWidthDp = 204f,
-        minWidthDp = 164f,
-        maxWidthDp = 320f,
+        defaultWidthDp = 214f,
+        minWidthDp = 178f,
+        maxWidthDp = 330f,
         titleRu = "Точка доступа",
-        subtitleRu = "Режим модема и статус",
+        subtitleRu = "Hotspot и статус On / Off",
         titleEn = "Hotspot",
-        subtitleEn = "Tethering icon and status"
+        subtitleEn = "Hotspot icon and status"
     ),
     BLUETOOTH_POWER(
         storageKey = "bt_power",
-        defaultWidthDp = 206f,
-        minWidthDp = 164f,
-        maxWidthDp = 320f,
+        defaultWidthDp = 216f,
+        minWidthDp = 180f,
+        maxWidthDp = 330f,
         titleRu = "Bluetooth (вкл / выкл)",
         subtitleRu = "Переключение адаптера Bluetooth",
         titleEn = "Bluetooth (On / Off)",
@@ -98,7 +98,7 @@ enum class IslandEventWidthKey(
     BLUETOOTH_DEVICE(
         storageKey = "bt_device",
         defaultWidthDp = 296f,
-        minWidthDp = 210f,
+        minWidthDp = 220f,
         maxWidthDp = 360f,
         titleRu = "Bluetooth-наушники",
         subtitleRu = "Название устройства и кольцо заряда",
@@ -108,7 +108,7 @@ enum class IslandEventWidthKey(
     CHARGING(
         storageKey = "charging",
         defaultWidthDp = 224f,
-        minWidthDp = 172f,
+        minWidthDp = 176f,
         maxWidthDp = 340f,
         titleRu = "Зарядка батареи",
         subtitleRu = "Подключение кабеля и процент",
@@ -117,9 +117,9 @@ enum class IslandEventWidthKey(
     ),
     LOW_BATTERY(
         storageKey = "low_battery",
-        defaultWidthDp = 258f,
-        minWidthDp = 192f,
-        maxWidthDp = 350f,
+        defaultWidthDp = 304f,
+        minWidthDp = 230f,
+        maxWidthDp = 360f,
         titleRu = "Низкий заряд",
         subtitleRu = "Предупреждение Low Battery и %",
         titleEn = "Low Battery",
@@ -127,9 +127,9 @@ enum class IslandEventWidthKey(
     ),
     FACE_UNLOCK(
         storageKey = "face_unlock",
-        defaultWidthDp = 192f,
-        minWidthDp = 156f,
-        maxWidthDp = 300f,
+        defaultWidthDp = 156f,
+        minWidthDp = 140f,
+        maxWidthDp = 240f,
         titleRu = "Разблокировка (замок)",
         subtitleRu = "Анимация открытия замка",
         titleEn = "Screen Unlock (Lock)",
@@ -137,8 +137,8 @@ enum class IslandEventWidthKey(
     ),
     FIND_MY(
         storageKey = "find_my",
-        defaultWidthDp = 216f,
-        minWidthDp = 168f,
+        defaultWidthDp = 224f,
+        minWidthDp = 178f,
         maxWidthDp = 330f,
         titleRu = "Поиск устройства",
         subtitleRu = "Радар Find My",
@@ -147,9 +147,9 @@ enum class IslandEventWidthKey(
     ),
     PRIVACY(
         storageKey = "privacy",
-        defaultWidthDp = 204f,
-        minWidthDp = 164f,
-        maxWidthDp = 320f,
+        defaultWidthDp = 220f,
+        minWidthDp = 178f,
+        maxWidthDp = 330f,
         titleRu = "Камера и микрофон",
         subtitleRu = "Индикатор доступа к сенсорам",
         titleEn = "Camera & Microphone",
@@ -157,8 +157,8 @@ enum class IslandEventWidthKey(
     ),
     ACTION_CONFIRMED(
         storageKey = "action_confirmed",
-        defaultWidthDp = 212f,
-        minWidthDp = 168f,
+        defaultWidthDp = 224f,
+        minWidthDp = 180f,
         maxWidthDp = 330f,
         titleRu = "Подтверждение действия",
         subtitleRu = "Статус Sent / Downloaded",
@@ -167,8 +167,8 @@ enum class IslandEventWidthKey(
     ),
     RECORDING_SAVED(
         storageKey = "recording_saved",
-        defaultWidthDp = 278f,
-        minWidthDp = 210f,
+        defaultWidthDp = 296f,
+        minWidthDp = 220f,
         maxWidthDp = 350f,
         titleRu = "Запись сохранена",
         subtitleRu = "Уведомление о сохранении диктофона",
@@ -187,9 +187,9 @@ enum class IslandEventWidthKey(
     ),
     NOTIFICATION_COMPACT(
         storageKey = "notification_compact",
-        defaultWidthDp = 246f,
-        minWidthDp = 180f,
-        maxWidthDp = 340f,
+        defaultWidthDp = 292f,
+        minWidthDp = 200f,
+        maxWidthDp = 350f,
         titleRu = "Уведомления (иконка и имя)",
         subtitleRu = "Компактный режим без текста сообщения",
         titleEn = "Notifications (Icon & App)",
@@ -197,9 +197,9 @@ enum class IslandEventWidthKey(
     ),
     MEDIA(
         storageKey = "media",
-        defaultWidthDp = 204f,
-        minWidthDp = 170f,
-        maxWidthDp = 320f,
+        defaultWidthDp = 140f,
+        minWidthDp = 128f,
+        maxWidthDp = 280f,
         titleRu = "Медиаплеер",
         subtitleRu = "Обложка и волна в свернутом виде",
         titleEn = "Media Player",
@@ -217,7 +217,7 @@ enum class IslandEventWidthKey(
     ),
     CALL(
         storageKey = "call",
-        defaultWidthDp = 226f,
+        defaultWidthDp = 228f,
         minWidthDp = 184f,
         maxWidthDp = 340f,
         titleRu = "Звонок",
@@ -277,9 +277,9 @@ enum class IslandEventWidthKey(
     ),
     VPN(
         storageKey = "vpn",
-        defaultWidthDp = 202f,
-        minWidthDp = 164f,
-        maxWidthDp = 320f,
+        defaultWidthDp = 224f,
+        minWidthDp = 186f,
+        maxWidthDp = 330f,
         titleRu = "VPN статус",
         subtitleRu = "Защищённое подключение и отключение",
         titleEn = "VPN Status",
@@ -287,9 +287,9 @@ enum class IslandEventWidthKey(
     ),
     WIFI(
         storageKey = "wifi",
-        defaultWidthDp = 236f,
-        minWidthDp = 178f,
-        maxWidthDp = 340f,
+        defaultWidthDp = 268f,
+        minWidthDp = 196f,
+        maxWidthDp = 350f,
         titleRu = "Wi-Fi и сеть",
         subtitleRu = "Подключение Wi-Fi или потеря интернета",
         titleEn = "Wi-Fi & Network",
@@ -297,9 +297,9 @@ enum class IslandEventWidthKey(
     ),
     BATTERY_SAVER(
         storageKey = "battery_saver",
-        defaultWidthDp = 228f,
-        minWidthDp = 172f,
-        maxWidthDp = 330f,
+        defaultWidthDp = 286f,
+        minWidthDp = 216f,
+        maxWidthDp = 350f,
         titleRu = "Энергосбережение",
         subtitleRu = "Включение и отключение Battery Saver",
         titleEn = "Battery Saver",
@@ -307,9 +307,9 @@ enum class IslandEventWidthKey(
     ),
     CAST(
         storageKey = "cast",
-        defaultWidthDp = 224f,
-        minWidthDp = 174f,
-        maxWidthDp = 330f,
+        defaultWidthDp = 300f,
+        minWidthDp = 212f,
+        maxWidthDp = 350f,
         titleRu = "Трансляция экрана",
         subtitleRu = "Вспышка и компактный пилл Cast",
         titleEn = "Screen Cast",
@@ -317,9 +317,9 @@ enum class IslandEventWidthKey(
     ),
     QUICK_SHARE(
         storageKey = "quick_share",
-        defaultWidthDp = 240f,
-        minWidthDp = 180f,
-        maxWidthDp = 340f,
+        defaultWidthDp = 308f,
+        minWidthDp = 220f,
+        maxWidthDp = 360f,
         titleRu = "Quick Share",
         subtitleRu = "Быстрая передача файлов рядом",
         titleEn = "Quick Share",
@@ -454,6 +454,7 @@ data class NotificationActionItem(
 
 sealed interface IslandActivity {
     val id: String
+    val isSimulated: Boolean get() = false
 
     data class Media(
         override val id: String = "media",
@@ -464,8 +465,10 @@ sealed interface IslandActivity {
         val isPlaying: Boolean = true,
         val positionMs: Long = 0L,
         val durationMs: Long = 180_000L,
-        val audioDeviceName: String = "Динамик",
-        val isSimulated: Boolean = false
+        val audioDeviceName: String = "Speaker",
+        val packageName: String = "",
+        val contentIntent: PendingIntent? = null,
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Notification(
@@ -479,7 +482,7 @@ sealed interface IslandActivity {
         val accentColorArgb: Long = 0xFF0A84FF,
         val contentIntent: PendingIntent? = null,
         val actions: List<NotificationActionItem> = emptyList(),
-        val isSimulated: Boolean = false
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Navigation(
@@ -493,12 +496,13 @@ sealed interface IslandActivity {
         val maneuverIcon: Bitmap? = null,
         val accentColorArgb: Long = 0xFF30D158,
         val contentIntent: PendingIntent? = null,
-        val isSimulated: Boolean = false
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class DownloadProgress(
         override val id: String,
         val appName: String,
+        val packageName: String = "",
         val title: String,
         val subtitle: String,
         val appIcon: Bitmap? = null,
@@ -507,7 +511,7 @@ sealed interface IslandActivity {
         val isIndeterminate: Boolean = false,
         val accentColorArgb: Long = 0xFF0A84FF,
         val contentIntent: PendingIntent? = null,
-        val isSimulated: Boolean = false
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Call(
@@ -517,16 +521,20 @@ sealed interface IslandActivity {
         val status: CallStatus,
         val startedAtMs: Long = System.currentTimeMillis(),
         val durationSec: Long = 0L,
-        val isSimulated: Boolean = false
+        val isMicMuted: Boolean = false,
+        val packageName: String = "",
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Timer(
         override val id: String = "timer",
-        val label: String = "Таймер",
+        val label: String = "Timer",
         val remainingMs: Long,
         val totalMs: Long,
         val isPaused: Boolean = false,
-        val isSimulated: Boolean = false
+        val packageName: String = "",
+        val contentIntent: PendingIntent? = null,
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Torch(
@@ -535,33 +543,38 @@ sealed interface IslandActivity {
         val isOn: Boolean = true,
         val strengthLevel: Int = 3,
         val maxStrengthLevel: Int = 5,
-        val isSimulated: Boolean = false
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class ScreenRecording(
         override val id: String = "screen_rec",
         val durationSec: Long = 0L,
         val stopIntent: PendingIntent? = null,
-        val isSimulated: Boolean = false
+        val packageName: String = "",
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class VoiceMemo(
         override val id: String = "voice_memo",
-        val label: String = "Диктофон",
+        val label: String = "Voice Memo",
         val durationSec: Long = 0L,
         val isPaused: Boolean = false,
         val stopIntent: PendingIntent? = null,
         val pauseIntent: PendingIntent? = null,
-        val isSimulated: Boolean = false
+        val packageName: String = "",
+        val contentIntent: PendingIntent? = null,
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Stopwatch(
         override val id: String = "stopwatch",
-        val label: String = "Секундомер",
+        val label: String = "Stopwatch",
         val elapsedMs: Long = 0L,
         val isRunning: Boolean = true,
         val laps: List<Long> = emptyList(),
-        val isSimulated: Boolean = false
+        val packageName: String = "",
+        val contentIntent: PendingIntent? = null,
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class Cast(
@@ -569,7 +582,9 @@ sealed interface IslandActivity {
         val deviceName: String = "Smart TV",
         val appName: String = "Screen Cast",
         val isMiracast: Boolean = false,
-        val isSimulated: Boolean = false
+        val packageName: String = "",
+        val contentIntent: PendingIntent? = null,
+        override val isSimulated: Boolean = false
     ) : IslandActivity
 
     data class SystemIndicator(

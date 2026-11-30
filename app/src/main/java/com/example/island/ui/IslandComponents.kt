@@ -4,10 +4,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -42,6 +44,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -61,6 +65,9 @@ import com.example.ui.theme.AmberGlow
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.IslandDigitsFontFamily
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -333,36 +340,105 @@ fun AnimatedUnlockPadlock(
     modifier: Modifier = Modifier
 ) {
     val openProgress = remember(eventKey) { Animatable(0f) }
+    val scaleAnim = remember(eventKey) { Animatable(0.86f) }
+    val glowAnim = remember(eventKey) { Animatable(0f) }
     val shacklePath = remember { Path() }
+    val keyholePath = remember { Path() }
+
     LaunchedEffect(eventKey) {
         openProgress.snapTo(0f)
-        kotlinx.coroutines.delay(340L)
-        openProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
-        )
+        scaleAnim.snapTo(0.86f)
+        glowAnim.snapTo(0f)
+        coroutineScope {
+            launch {
+                scaleAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+            launch {
+                delay(110L)
+                launch {
+                    openProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = 0.56f,
+                            stiffness = 340f
+                        )
+                    )
+                }
+                launch {
+                    delay(40L)
+                    glowAnim.animateTo(1f, animationSpec = tween(260, easing = FastOutSlowInEasing))
+                    glowAnim.animateTo(0.45f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+                }
+                launch {
+                    delay(50L)
+                    scaleAnim.animateTo(1.10f, animationSpec = tween(140, easing = FastOutSlowInEasing))
+                    scaleAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+            }
+        }
     }
 
-    Canvas(modifier = modifier.size(width = 20.dp, height = 22.dp)) {
+    Canvas(
+        modifier = modifier
+            .size(24.dp)
+            .graphicsLayer {
+                scaleX = scaleAnim.value
+                scaleY = scaleAnim.value
+            }
+    ) {
         val p = openProgress.value
         val w = size.width
         val h = size.height
-        val strokePx = w * 0.13f
-        val bodyWidth = w * 0.72f
-        val bodyHeight = h * 0.48f
-        val bodyLeft = (w - bodyWidth) / 2f
-        val bodyTop = h * 0.46f
+        val colorMix = ((p - 0.15f) / 0.7f).coerceIn(0f, 1f)
+        val lockTint = lerp(Color.White, EmeraldGreen, colorMix)
 
-        // Shackle: smoothly lifts and pivots open around right post
-        val shackleRadius = w * 0.22f
-        val shackleTop = h * 0.14f - (p * h * 0.08f)
+        // Soft emerald radial halo behind lock on unlock
+        val haloAlpha = glowAnim.value * 0.34f
+        if (haloAlpha > 0.01f) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        EmeraldGreen.copy(alpha = haloAlpha),
+                        EmeraldGreen.copy(alpha = 0f)
+                    ),
+                    center = Offset(w * 0.5f, h * 0.52f),
+                    radius = w * 0.62f
+                ),
+                radius = w * 0.62f,
+                center = Offset(w * 0.5f, h * 0.52f)
+            )
+        }
+
+        val strokePx = w * 0.115f
+        val bodyWidth = w * 0.54f
+        val bodyHeight = h * 0.39f
+        val bodyLeft = (w - bodyWidth) / 2f
+        val recoilY = p * h * 0.02f
+        val bodyTop = h * 0.48f + recoilY
+
+        // Compact, shorter shackle anchored neatly on right hinge post
+        val shackleRadius = w * 0.165f
+        val closedShackleTop = bodyTop - shackleRadius - h * 0.055f
+        val shackleTop = closedShackleTop - (p * h * 0.042f)
         val hingeX = w / 2f + shackleRadius
         val hingeY = bodyTop
-        val pivotDeg = 34f * p
+        val pivotDeg = 24f * p
 
         rotate(degrees = pivotDeg, pivot = Offset(hingeX, hingeY)) {
             shacklePath.rewind()
-            shacklePath.moveTo(w / 2f - shackleRadius, bodyTop + strokePx * 0.3f)
+            shacklePath.moveTo(w / 2f - shackleRadius, bodyTop)
             shacklePath.lineTo(w / 2f - shackleRadius, shackleTop + shackleRadius)
             shacklePath.arcTo(
                 rect = Rect(
@@ -375,20 +451,40 @@ fun AnimatedUnlockPadlock(
                 sweepAngleDegrees = 180f,
                 forceMoveTo = false
             )
-            shacklePath.lineTo(w / 2f + shackleRadius, bodyTop + strokePx * 0.3f)
+            shacklePath.lineTo(w / 2f + shackleRadius, bodyTop + strokePx * 0.35f)
             drawPath(
                 path = shacklePath,
-                color = Color.White,
+                color = lockTint,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
 
         // Solid rounded lock body
         drawRoundRect(
-            color = Color.White,
+            color = lockTint,
             topLeft = Offset(bodyLeft, bodyTop),
             size = Size(bodyWidth, bodyHeight),
-            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f)
+            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f)
+        )
+
+        // Precision keyhole cutout
+        val khCenterX = w * 0.5f
+        val khCenterY = bodyTop + bodyHeight * 0.42f
+        val khRadius = w * 0.055f
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.88f),
+            radius = khRadius,
+            center = Offset(khCenterX, khCenterY)
+        )
+        keyholePath.rewind()
+        keyholePath.moveTo(khCenterX - khRadius * 0.48f, khCenterY + khRadius * 0.4f)
+        keyholePath.lineTo(khCenterX + khRadius * 0.48f, khCenterY + khRadius * 0.4f)
+        keyholePath.lineTo(khCenterX + khRadius * 0.34f, bodyTop + bodyHeight * 0.76f)
+        keyholePath.lineTo(khCenterX - khRadius * 0.34f, bodyTop + bodyHeight * 0.76f)
+        keyholePath.close()
+        drawPath(
+            path = keyholePath,
+            color = Color.Black.copy(alpha = 0.88f)
         )
     }
 }
@@ -440,22 +536,16 @@ fun BatteryCapsuleGraphic(
             modifier = Modifier
                 .width(46.dp)
                 .height(21.dp)
-                .clip(RoundedCornerShape(6.5.dp))
-                .background(Color.White.copy(alpha = 0.20f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.5.dp)),
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.White.copy(alpha = 0.16f)),
             contentAlignment = Alignment.CenterStart
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(1.5.dp)
-            ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .width(maxWidth * animatedFraction)
                         .height(maxHeight)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(accentColor.copy(alpha = 0.90f))
+                        .background(accentColor.copy(alpha = 0.92f))
                 )
             }
             Box(
@@ -465,28 +555,21 @@ fun BatteryCapsuleGraphic(
                 Text(
                     text = "$clamped%",
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     lineHeight = 13.sp,
-                    letterSpacing = (-0.4).sp,
+                    letterSpacing = (-0.3).sp,
                     fontFamily = IslandDigitsFontFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    style = TextStyle(
-                        fontFeatureSettings = "tnum",
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.65f),
-                            offset = Offset(0f, 1f),
-                            blurRadius = 3f
-                        )
-                    )
+                    fontWeight = FontWeight.Black,
+                    style = TextStyle(fontFeatureSettings = "tnum")
                 )
             }
         }
         Box(
             modifier = Modifier
-                .width(2.5.dp)
-                .height(8.dp)
-                .clip(RoundedCornerShape(1.5.dp))
-                .background(Color.White.copy(alpha = 0.45f))
+                .width(2.dp)
+                .height(7.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(Color.White.copy(alpha = 0.36f))
         )
     }
 }

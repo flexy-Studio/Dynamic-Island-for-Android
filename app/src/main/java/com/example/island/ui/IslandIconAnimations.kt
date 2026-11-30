@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AirplanemodeActive
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -65,7 +68,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
-private const val STRETCH_LEAD_IN_MS = 90L
+private const val STRETCH_LEAD_IN_MS = 20L
 private val CrispBrakeEasing = CubicBezierEasing(0.14f, 0.95f, 0.25f, 1.0f)
 private val StaticZeroFloatState = object : State<Float> {
     override val value: Float get() = 0f
@@ -223,21 +226,20 @@ fun AnimatedBluetoothContourIcon(
         val p = drawProgress.value
         val w = size.width
         val h = size.height
-        val cx = w * 0.48f
+        val cx = w * 0.50f
         val topY = h * 0.14f
         val botY = h * 0.86f
         val rightX = w * 0.76f
         val leftX = w * 0.24f
 
-        // Contour traced continuously from bottom -> top -> diagonals -> lock
+        // Single unbroken Eulerian path so PathMeasure traces spine, triangles, and whiskers completely
         fullPath.rewind()
-        fullPath.moveTo(cx, botY)
-        fullPath.lineTo(cx, topY)
-        fullPath.lineTo(rightX, h * 0.32f)
-        fullPath.lineTo(leftX, h * 0.68f)
         fullPath.moveTo(leftX, h * 0.32f)
         fullPath.lineTo(rightX, h * 0.68f)
         fullPath.lineTo(cx, botY)
+        fullPath.lineTo(cx, topY)
+        fullPath.lineTo(rightX, h * 0.32f)
+        fullPath.lineTo(leftX, h * 0.68f)
 
         measure.setPath(fullPath, false)
         val totalLen = measure.length
@@ -339,7 +341,7 @@ fun AnimatedStopwatchClockIcon(
         // Rotating & locking clock hand
         val rad = (handDeg * PI / 180.0).toFloat()
         drawLine(
-            color = Color.White,
+            color = AmberGlow,
             start = center,
             end = Offset(
                 center.x + cos(rad) * radius * 0.68f,
@@ -395,29 +397,29 @@ fun AnimatedVpnShieldIcon(
         drawPath(
             path = partialPath,
             color = tint,
-            style = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = w * 0.095f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
 
-        // Inner lock snaps shut in second beat
+        // Compact, thinner inner lock with clean breathing room inside the shield
         val lockP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
         if (lockP > 0.01f) {
-            val bodyW = w * 0.30f * lockP
-            val bodyH = h * 0.22f * lockP
+            val bodyW = w * 0.22f * lockP
+            val bodyH = h * 0.15f * lockP
             drawRoundRect(
                 color = tint,
-                topLeft = Offset(w * 0.50f - bodyW / 2f, h * 0.49f),
+                topLeft = Offset(w * 0.50f - bodyW / 2f, h * 0.52f),
                 size = Size(bodyW, bodyH),
-                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
+                cornerRadius = CornerRadius(w * 0.045f, w * 0.045f)
             )
-            val shackleOffsetY = if (active) (1f - lockP) * h * 0.09f else h * 0.07f
+            val shackleOffsetY = if (active) (1f - lockP) * h * 0.07f else h * 0.055f
             drawArc(
                 color = tint,
                 startAngle = 180f,
                 sweepAngle = 180f,
                 useCenter = false,
-                topLeft = Offset(w * 0.39f, h * 0.34f - shackleOffsetY),
-                size = Size(w * 0.22f, h * 0.22f),
-                style = Stroke(width = w * 0.085f, cap = StrokeCap.Round)
+                topLeft = Offset(w * 0.42f, h * 0.39f - shackleOffsetY),
+                size = Size(w * 0.16f, h * 0.16f),
+                style = Stroke(width = w * 0.065f, cap = StrokeCap.Round)
             )
         }
     }
@@ -633,56 +635,34 @@ fun AnimatedTorchBeamIcon(
     modifier: Modifier = Modifier
 ) {
     val progress = remember(eventKey) { Animatable(0f) }
-    val beamPath = remember { Path() }
 
     LaunchedEffect(eventKey) {
         progress.snapTo(0f)
         delay(STRETCH_LEAD_IN_MS)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)
+            animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f)
         )
     }
 
     val tint = if (isOn) AmberGlow else TextSecondary
 
-    Canvas(modifier = modifier.size(22.dp)) {
-        val p = progress.value
-        val w = size.width
-        val h = size.height
-
-        if (isOn) {
-            val beamTopY = h * (0.40f - 0.30f * p)
-            val spread = w * (0.14f + 0.24f * p)
-            beamPath.rewind()
-            beamPath.moveTo(w * 0.36f, h * 0.40f)
-            beamPath.lineTo(w * 0.50f - spread, beamTopY)
-            beamPath.lineTo(w * 0.50f + spread, beamTopY)
-            beamPath.lineTo(w * 0.64f, h * 0.40f)
-            beamPath.close()
-            drawPath(
-                path = beamPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        AmberGlow.copy(alpha = 0.08f),
-                        AmberGlow.copy(alpha = 0.65f * p)
-                    )
-                )
-            )
-        }
-
-        // Torch head + handle
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.33f, h * 0.40f),
-            size = Size(w * 0.34f, h * 0.14f),
-            cornerRadius = CornerRadius(w * 0.05f, w * 0.05f)
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.40f, h * 0.52f),
-            size = Size(w * 0.20f, h * 0.36f),
-            cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .graphicsLayer {
+                val s = 0.68f + 0.32f * progress.value
+                scaleX = s
+                scaleY = s
+                alpha = progress.value.coerceIn(0f, 1f)
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+            contentDescription = if (isOn) "Torch on" else "Torch off",
+            tint = tint,
+            modifier = Modifier.size(20.dp)
         )
     }
 }
@@ -699,44 +679,31 @@ fun AnimatedDndMoonStarsIcon(
         delay(STRETCH_LEAD_IN_MS)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 400, easing = CrispBrakeEasing)
+            animationSpec = tween(durationMillis = 360, easing = CrispBrakeEasing)
         )
     }
 
     val tint = if (isOn) DndIndigo else TextSecondary
 
-    Canvas(modifier = modifier.size(22.dp)) {
-        val p = progress.value
-        val w = size.width
-        val h = size.height
-        val center = Offset(w * 0.46f, h * 0.52f)
-        val tilt = -28f * (1f - p)
-        rotate(degrees = tilt, pivot = center) {
-            drawArc(
-                color = tint,
-                startAngle = 35f,
-                sweepAngle = 250f,
-                useCenter = false,
-                topLeft = Offset(w * 0.18f, h * 0.22f),
-                size = Size(w * 0.58f, h * 0.58f),
-                style = Stroke(width = w * 0.135f, cap = StrokeCap.Round)
-            )
-        }
-
-        if (isOn) {
-            val s1 = ((p - 0.38f) / 0.34f).coerceIn(0f, 1f)
-            val s2 = ((p - 0.58f) / 0.36f).coerceIn(0f, 1f)
-            drawCircle(
-                color = tint.copy(alpha = s1),
-                radius = w * 0.065f * s1,
-                center = Offset(w * 0.78f, h * 0.28f)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = s2 * 0.9f),
-                radius = w * 0.048f * s2,
-                center = Offset(w * 0.65f, h * 0.18f)
-            )
-        }
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .graphicsLayer {
+                val p = progress.value
+                rotationZ = -26f * (1f - p)
+                val s = 0.72f + 0.28f * p
+                scaleX = s
+                scaleY = s
+                alpha = p.coerceIn(0f, 1f)
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Bedtime,
+            contentDescription = if (isOn) "Do Not Disturb On" else "Do Not Disturb Off",
+            tint = tint,
+            modifier = Modifier.size(19.dp)
+        )
     }
 }
 
@@ -977,7 +944,7 @@ fun AnimatedDownloadArrowIcon(
         arrowHead.lineTo(w * 0.72f, h * 0.48f + yDrop)
         drawPath(arrowHead, color = accent, style = stroke)
         drawLine(
-            color = Color.White.copy(alpha = 0.85f),
+            color = accent,
             start = Offset(w * 0.24f, h * 0.84f),
             end = Offset(w * 0.76f, h * 0.84f),
             strokeWidth = w * 0.11f,

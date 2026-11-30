@@ -1,5 +1,6 @@
 package com.example.island.engine
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
@@ -9,10 +10,10 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import com.example.island.data.SettingsRepository
-import com.example.island.model.AppLanguage
 import com.example.island.model.CallStatus
 import com.example.island.model.IndicatorType
 import com.example.island.model.IslandActivity
@@ -49,6 +50,10 @@ interface TorchControlDelegate {
     fun setTorchStrength(cameraId: String?, level: Int)
 }
 
+interface CallControlDelegate {
+    fun setMicrophoneMute(muted: Boolean)
+}
+
 class IslandStateEngine(
     private val context: Context,
     private val settingsRepository: SettingsRepository
@@ -61,11 +66,11 @@ class IslandStateEngine(
     var mediaControlDelegate: MediaControlDelegate? = null
     var notificationDelegate: NotificationDelegate? = null
     var torchControlDelegate: TorchControlDelegate? = null
+    var callControlDelegate: CallControlDelegate? = null
 
     private var currentSettings = IslandSettings()
-    private val isEn: Boolean
-        get() = currentSettings.appLanguage == AppLanguage.EN
     private var isSettingsLoaded = false
+    private var foregroundPackage: String? = null
     private var activeCall: IslandActivity.Call? = null
     private var activeToast: IslandActivity.SystemIndicator? = null
     private val notificationQueue = mutableListOf<IslandActivity.Notification>()
@@ -87,6 +92,12 @@ class IslandStateEngine(
     private var hiddenNavSignature: String? = null
     private var torchHiddenBySwipe = false
     private val dismissedDownloadIds = mutableSetOf<String>()
+    private val hiddenDownloadIds = mutableSetOf<String>()
+    private val hiddenTimerIds = mutableSetOf<String>()
+    private val hiddenStopwatchIds = mutableSetOf<String>()
+    private val hiddenCastIds = mutableSetOf<String>()
+    private val hiddenScreenRecIds = mutableSetOf<String>()
+    private val hiddenVoiceMemoIds = mutableSetOf<String>()
     private val observedAppPackages = mutableSetOf<String>()
     private var observedPackagesSnapshot: Set<String> = emptySet()
 
@@ -173,6 +184,58 @@ class IslandStateEngine(
                 observedPackagesSnapshot = observedAppPackages.toSet()
             }
         }
+    }
+
+    fun onForegroundPackageChanged(packageName: String?) {
+        val normalized = packageName?.takeIf { it.isNotBlank() }
+        if (normalized == foregroundPackage) return
+        foregroundPackage = normalized
+
+        if (normalized != null) {
+            val currentExpandedPrimary = if (isExpanded) _uiState.value.primaryActivity else null
+            val expandedPkg = when (currentExpandedPrimary) {
+                is IslandActivity.Media -> currentExpandedPrimary.packageName
+                is IslandActivity.Navigation -> currentExpandedPrimary.packageName
+                is IslandActivity.Timer -> currentExpandedPrimary.packageName
+                is IslandActivity.Stopwatch -> currentExpandedPrimary.packageName
+                is IslandActivity.Cast -> currentExpandedPrimary.packageName
+                is IslandActivity.VoiceMemo -> currentExpandedPrimary.packageName
+                is IslandActivity.DownloadProgress -> currentExpandedPrimary.packageName
+                is IslandActivity.Call -> currentExpandedPrimary.packageName
+                is IslandActivity.Notification -> currentExpandedPrimary.packageName
+                else -> null
+            }
+            if (currentExpandedPrimary != null && !currentExpandedPrimary.isSimulated && expandedPkg == normalized) {
+                isExpanded = false
+                activeReplyAction = null
+                expandAutoCollapseJob?.cancel()
+            }
+            if (activeMedia?.packageName == normalized) {
+                hiddenMediaSignature = null
+            }
+            if (activeNavigation?.packageName == normalized) {
+                hiddenNavSignature = null
+            }
+            activeTimer?.let { timer ->
+                if (timer.packageName == normalized) hiddenTimerIds.remove(timer.id)
+            }
+            activeStopwatch?.let { sw ->
+                if (sw.packageName == normalized) hiddenStopwatchIds.remove(sw.id)
+            }
+            activeCast?.let { cast ->
+                if (cast.packageName == normalized) hiddenCastIds.remove(cast.id)
+            }
+            activeVoiceMemo?.let { memo ->
+                if (memo.packageName == normalized) hiddenVoiceMemoIds.remove(memo.id)
+            }
+            activeDownload?.let { dl ->
+                if (dl.packageName == normalized) {
+                    hiddenDownloadIds.remove(dl.id)
+                    dismissedDownloadIds.remove(dl.id)
+                }
+            }
+        }
+        recomputeState()
     }
 
     private fun applySettings(settings: IslandSettings) {
@@ -322,7 +385,7 @@ class IslandStateEngine(
                             showSystemIndicator(
                                 IslandActivity.SystemIndicator(
                                     type = IndicatorType.SILENT,
-                                    title = if (isEn) "Timer Done" else "Таймер истёк",
+                                    title = "Timer Done",
                                     subtitle = "00:00",
                                     accentColorArgb = 0xFFFF9F0A
                                 ),
@@ -480,27 +543,34 @@ class IslandStateEngine(
             recomputeState()
         }
         if (activeDownload?.id == key) {
+            hiddenDownloadIds.remove(key)
+            dismissedDownloadIds.remove(key)
             activeDownload = null
             recomputeState()
         }
         if (activeTimer?.id == key) {
+            hiddenTimerIds.remove(key)
             activeTimer = null
             timerTickerJob?.cancel()
             recomputeState()
         }
         if (activeStopwatch?.id == key) {
+            hiddenStopwatchIds.remove(key)
             activeStopwatch = null
             stopwatchTickerJob?.cancel()
             recomputeState()
         }
         if (activeCast?.id == key) {
+            hiddenCastIds.remove(key)
             activeCast = null
             recomputeState()
         }
         if (activeScreenRecording?.id == key) {
+            hiddenScreenRecIds.remove(key)
             onScreenRecordingUpdated(null)
         }
         if (activeVoiceMemo?.id == key) {
+            hiddenVoiceMemoIds.remove(key)
             onVoiceMemoUpdated(null, showSavedToast = true)
         }
     }
@@ -523,13 +593,14 @@ class IslandStateEngine(
 
     fun onDownloadCompleted(id: String, title: String) {
         dismissedDownloadIds.remove(id)
+        hiddenDownloadIds.remove(id)
         if (activeDownload?.id == id) {
             activeDownload = null
         }
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.ACTION_CONFIRMED,
-                title = if (isEn) "Downloaded" else "Скачано",
+                title = "Downloaded",
                 subtitle = title,
                 accentColorArgb = 0xFF30D158
             ),
@@ -539,7 +610,24 @@ class IslandStateEngine(
     }
 
     fun onRealTimerDetected(timer: IslandActivity.Timer) {
-        activeTimer = timer
+        val existing = activeTimer
+        activeTimer = if (existing != null && existing.id == timer.id && !existing.isSimulated) {
+            val preservedTotal = maxOf(existing.totalMs, timer.totalMs, timer.remainingMs)
+            val resolvedRemaining = if (timer.isPaused ||
+                existing.isPaused != timer.isPaused ||
+                kotlin.math.abs(existing.remainingMs - timer.remainingMs) >= 1500L
+            ) {
+                timer.remainingMs
+            } else {
+                existing.remainingMs
+            }
+            timer.copy(
+                remainingMs = resolvedRemaining,
+                totalMs = preservedTotal
+            )
+        } else {
+            timer
+        }
         ensureTimerTicker()
         recomputeState()
     }
@@ -579,7 +667,7 @@ class IslandStateEngine(
             showSystemIndicator(
                 IslandActivity.SystemIndicator(
                     type = IndicatorType.TORCH_ON,
-                    title = if (isEn) "On" else "Вкл",
+                    title = "On",
                     accentColorArgb = 0xFFFF9F0A
                 ),
                 durationMs = 1600L
@@ -613,7 +701,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = if (enabled) IndicatorType.HOTSPOT_ON else IndicatorType.HOTSPOT_OFF,
-                title = if (enabled) (if (isEn) "Hotspot" else "Модем") else (if (isEn) "Hotspot Off" else "Модем выкл"),
+                title = if (enabled) "Hotspot" else "Hotspot Off",
                 accentColorArgb = if (enabled) 0xFF0284C7 else 0xFF8E8E93
             ),
             durationMs = 2600L
@@ -626,8 +714,8 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = if (enabled) IndicatorType.DND_ON else IndicatorType.DND_OFF,
-                title = if (isEn) "Do Not Disturb" else "Не беспокоить",
-                subtitle = if (enabled) (if (isEn) "On" else "Вкл") else (if (isEn) "Off" else "Выкл"),
+                title = "Do Not Disturb",
+                subtitle = if (enabled) "On" else "Off",
                 accentColorArgb = if (enabled) 0xFF5E5CE6 else 0xFF8E8E93
             ),
             durationMs = 2600L
@@ -640,7 +728,7 @@ class IslandStateEngine(
             IslandActivity.SystemIndicator(
                 type = if (enabled) IndicatorType.BLUETOOTH_ON else IndicatorType.BLUETOOTH_OFF,
                 title = "Bluetooth",
-                subtitle = if (enabled) (if (isEn) "On" else "Вкл") else (if (isEn) "Off" else "Выкл"),
+                subtitle = if (enabled) "On" else "Off",
                 accentColorArgb = if (enabled) 0xFF0A84FF else 0xFF8E8E93
             ),
             durationMs = 2400L
@@ -653,8 +741,8 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = if (enabled) IndicatorType.AIRPLANE_ON else IndicatorType.AIRPLANE_OFF,
-                title = if (isEn) "Airplane" else "В самолёте",
-                subtitle = if (enabled) (if (isEn) "On" else "Вкл") else (if (isEn) "Off" else "Выкл"),
+                title = "Airplane",
+                subtitle = if (enabled) "On" else "Off",
                 accentColorArgb = if (enabled) 0xFFFF9F0A else 0xFF8E8E93
             ),
             durationMs = 2600L
@@ -666,7 +754,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.ALARM_SET,
-                title = if (isEn) "Alarm" else "Будильник",
+                title = "Alarm",
                 subtitle = formattedTime,
                 accentColorArgb = 0xFF5E5CE6
             ),
@@ -675,15 +763,28 @@ class IslandStateEngine(
     }
 
     fun onRealStopwatchDetected(stopwatch: IslandActivity.Stopwatch, showFlash: Boolean = true) {
-        val isNew = activeStopwatch == null
-        activeStopwatch = stopwatch
-        stopwatchLastSyncRealtimeMs = if (stopwatch.isRunning) SystemClock.elapsedRealtime() else 0L
+        val existing = activeStopwatch
+        val isNew = existing == null
+        val merged = if (existing != null && existing.id == stopwatch.id && !existing.isSimulated) {
+            val shouldSnap = !stopwatch.isRunning ||
+                existing.isRunning != stopwatch.isRunning ||
+                kotlin.math.abs(existing.elapsedMs - stopwatch.elapsedMs) >= 1500L
+            stopwatch.copy(
+                elapsedMs = if (shouldSnap) stopwatch.elapsedMs else existing.elapsedMs
+            )
+        } else {
+            stopwatch
+        }
+        activeStopwatch = merged
+        if (isNew || existing?.isRunning != merged.isRunning || existing?.elapsedMs != merged.elapsedMs) {
+            stopwatchLastSyncRealtimeMs = if (merged.isRunning) SystemClock.elapsedRealtime() else 0L
+        }
         if (isNew && showFlash && currentSettings.enableSystemIndicators) {
             showSystemIndicator(
                 IslandActivity.SystemIndicator(
                     type = IndicatorType.STOPWATCH_START,
-                    title = if (isEn) "Stopwatch" else "Секундомер",
-                    subtitle = if (isEn) "Running" else "Идёт",
+                    title = "Stopwatch",
+                    subtitle = "Running",
                     accentColorArgb = 0xFFFF9F0A
                 ),
                 durationMs = 2500L
@@ -702,7 +803,7 @@ class IslandStateEngine(
             IslandActivity.SystemIndicator(
                 type = if (active) IndicatorType.VPN_ON else IndicatorType.VPN_OFF,
                 title = "VPN",
-                subtitle = if (active) (if (isEn) "Active" else "Активен") else (if (isEn) "Off" else "Выкл"),
+                subtitle = if (active) "Active" else "Off",
                 accentColorArgb = if (active) 0xFF30D158 else 0xFF8E8E93
             ),
             durationMs = 2500L
@@ -717,7 +818,7 @@ class IslandStateEngine(
                 IslandActivity.SystemIndicator(
                     type = IndicatorType.WIFI_CONNECTED,
                     title = "Wi-Fi",
-                    subtitle = ssid?.takeIf { it.isNotBlank() } ?: if (isEn) "Connected" else "Подключено",
+                    subtitle = ssid?.takeIf { it.isNotBlank() } ?: "Connected",
                     accentColorArgb = 0xFF0A84FF
                 ),
                 durationMs = 2500L
@@ -733,8 +834,8 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.WIFI_LOST,
-                title = if (isEn) "No Network" else "Нет сети",
-                subtitle = if (isEn) "Offline" else "Офлайн",
+                title = "No Network",
+                subtitle = "Offline",
                 accentColorArgb = 0xFFFF453A
             ),
             durationMs = 2600L
@@ -748,8 +849,8 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = if (enabled) IndicatorType.BATTERY_SAVER_ON else IndicatorType.BATTERY_SAVER_OFF,
-                title = if (isEn) "Battery Saver" else "Экономия заряда",
-                subtitle = if (enabled) (if (isEn) "On" else "Вкл") else (if (isEn) "Off" else "Выкл"),
+                title = "Battery Saver",
+                subtitle = if (enabled) "On" else "Off",
                 accentColorArgb = if (enabled) 0xFF30D158 else 0xFF8E8E93
             ),
             durationMs = 2500L
@@ -758,10 +859,12 @@ class IslandStateEngine(
 
     fun onCastStateChanged(
         active: Boolean,
-        deviceName: String = if (isEn) "Living Room TV" else "ТВ в гостиной",
-        appName: String = if (isEn) "Screen Cast" else "Трансляция",
+        deviceName: String = "Living Room TV",
+        appName: String = "Screen Cast",
         isMiracast: Boolean = false,
         id: String = "cast",
+        packageName: String? = null,
+        contentIntent: PendingIntent? = null,
         isSimulated: Boolean = false
     ) {
         if (active) {
@@ -770,6 +873,8 @@ class IslandStateEngine(
                 id = id,
                 deviceName = deviceName,
                 appName = appName,
+                packageName = packageName.orEmpty(),
+                contentIntent = contentIntent,
                 isMiracast = isMiracast,
                 isSimulated = isSimulated
             )
@@ -777,7 +882,7 @@ class IslandStateEngine(
                 showSystemIndicator(
                     IslandActivity.SystemIndicator(
                         type = IndicatorType.CAST_STARTED,
-                        title = if (isEn) "Cast" else "Трансляция",
+                        title = "Cast",
                         subtitle = deviceName,
                         accentColorArgb = 0xFFBF5AF2
                     ),
@@ -788,6 +893,7 @@ class IslandStateEngine(
             }
         } else {
             if (activeCast == null) return
+            hiddenCastIds.remove(activeCast?.id)
             activeCast = null
             if (isExpanded && _uiState.value.primaryActivity is IslandActivity.Cast) {
                 isExpanded = false
@@ -796,7 +902,7 @@ class IslandStateEngine(
                 showSystemIndicator(
                     IslandActivity.SystemIndicator(
                         type = IndicatorType.CAST_STOPPED,
-                        title = if (isEn) "Cast Off" else "Cast выкл",
+                        title = "Cast Off",
                         subtitle = deviceName,
                         accentColorArgb = 0xFF8E8E93
                     ),
@@ -810,7 +916,7 @@ class IslandStateEngine(
 
     fun onQuickShareEvent(
         title: String = "Quick Share",
-        subtitle: String = if (currentSettings.appLanguage == AppLanguage.EN) "File received" else "Получен файл"
+        subtitle: String = "File received"
     ) {
         if (!currentSettings.enableSystemIndicators) return
         showSystemIndicator(
@@ -826,6 +932,7 @@ class IslandStateEngine(
 
     fun onScreenRecordingUpdated(recording: IslandActivity.ScreenRecording?) {
         if (recording == null) {
+            hiddenScreenRecIds.clear()
             activeScreenRecording = null
             screenRecTickerJob?.cancel()
             if (isExpanded && _uiState.value.primaryActivity is IslandActivity.ScreenRecording) {
@@ -846,6 +953,7 @@ class IslandStateEngine(
     fun onVoiceMemoUpdated(memo: IslandActivity.VoiceMemo?, showSavedToast: Boolean = false) {
         if (memo == null) {
             val prevDuration = activeVoiceMemo?.durationSec ?: 0L
+            hiddenVoiceMemoIds.clear()
             activeVoiceMemo = null
             voiceMemoTickerJob?.cancel()
             if (isExpanded && _uiState.value.primaryActivity is IslandActivity.VoiceMemo) {
@@ -858,7 +966,7 @@ class IslandStateEngine(
                 showSystemIndicator(
                     IslandActivity.SystemIndicator(
                         type = IndicatorType.RECORDING_SAVED,
-                        title = if (isEn) "Recording saved" else "Запись сохранена",
+                        title = "Recording saved",
                         subtitle = formatted,
                         accentColorArgb = 0xFFFF453A
                     ),
@@ -903,7 +1011,7 @@ class IslandStateEngine(
                 showSystemIndicator(
                     IslandActivity.SystemIndicator(
                         type = IndicatorType.PRIVACY_CAMERA,
-                        title = if (isEn) "Camera" else "Камера",
+                        title = "Camera",
                         accentColorArgb = 0xFF30D158
                     ),
                     durationMs = 2000L
@@ -912,7 +1020,7 @@ class IslandStateEngine(
                 showSystemIndicator(
                     IslandActivity.SystemIndicator(
                         type = IndicatorType.PRIVACY_MIC,
-                        title = if (isEn) "Microphone" else "Микрофон",
+                        title = "Microphone",
                         accentColorArgb = 0xFFFF9F0A
                     ),
                     durationMs = 2000L
@@ -1086,27 +1194,39 @@ class IslandStateEngine(
                 }
             }
             activeDownload?.id == activityId -> {
-                dismissedDownloadIds.add(activityId)
-                activeDownload = null
+                val dl = activeDownload!!
+                if (dl.isSimulated) {
+                    dismissedDownloadIds.add(activityId)
+                    activeDownload = null
+                } else {
+                    hiddenDownloadIds.add(activityId)
+                }
             }
             activeTimer?.id == activityId -> {
                 val timer = activeTimer!!
-                timerTickerJob?.cancel()
-                if (!timer.isSimulated && timer.id != "timer") {
-                    notificationDelegate?.dismissNotification(timer.id)
+                if (timer.isSimulated) {
+                    timerTickerJob?.cancel()
+                    activeTimer = null
+                } else {
+                    hiddenTimerIds.add(timer.id)
                 }
-                activeTimer = null
             }
             activeStopwatch?.id == activityId -> {
                 val sw = activeStopwatch!!
-                stopwatchTickerJob?.cancel()
-                if (!sw.isSimulated && sw.id != "stopwatch") {
-                    notificationDelegate?.dismissNotification(sw.id)
+                if (sw.isSimulated) {
+                    stopwatchTickerJob?.cancel()
+                    activeStopwatch = null
+                } else {
+                    hiddenStopwatchIds.add(sw.id)
                 }
-                activeStopwatch = null
             }
             activeCast?.id == activityId -> {
-                activeCast = null
+                val cast = activeCast!!
+                if (cast.isSimulated) {
+                    activeCast = null
+                } else {
+                    hiddenCastIds.add(cast.id)
+                }
             }
             activeTorch?.id == activityId -> {
                 torchHiddenBySwipe = true
@@ -1117,7 +1237,7 @@ class IslandStateEngine(
                     screenRecTickerJob?.cancel()
                     activeScreenRecording = null
                 } else {
-                    stopScreenRecording()
+                    hiddenScreenRecIds.add(rec.id)
                 }
             }
             activeVoiceMemo?.id == activityId -> {
@@ -1126,7 +1246,7 @@ class IslandStateEngine(
                     voiceMemoTickerJob?.cancel()
                     activeVoiceMemo = null
                 } else {
-                    stopVoiceMemo()
+                    hiddenVoiceMemoIds.add(memo.id)
                 }
             }
             activeToast?.id == activityId -> {
@@ -1274,30 +1394,81 @@ class IslandStateEngine(
         }
     }
 
-    fun openNotification(notification: IslandActivity.Notification) {
-        try {
-            notification.contentIntent?.send()
-        } catch (_: PendingIntent.CanceledException) {
-            context.packageManager.getLaunchIntentForPackage(notification.packageName)?.let {
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(it)
+    private fun sendPendingIntentWithBal(
+        pendingIntent: PendingIntent?,
+        fillInIntent: Intent? = null
+    ): Boolean {
+        if (pendingIntent == null) return false
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                    .toBundle()
+                pendingIntent.send(context, 0, fillInIntent, null, null, null, options)
+            } else if (fillInIntent != null) {
+                pendingIntent.send(context, 0, fillInIntent)
+            } else {
+                pendingIntent.send()
             }
+            true
         } catch (_: Throwable) {
+            false
         }
+    }
+
+    private fun launchPackage(packageName: String?): Boolean {
+        val pkg = packageName?.takeIf { it.isNotBlank() && it != context.packageName } ?: return false
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(pkg) ?: run {
+            val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                setPackage(pkg)
+            }
+            pm.queryIntentActivities(mainIntent, 0).firstOrNull()?.activityInfo?.let { info ->
+                Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    setClassName(info.packageName, info.name)
+                }
+            }
+        }
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            return runCatching {
+                context.startActivity(launchIntent)
+                true
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    private fun launchActivityTarget(contentIntent: PendingIntent?, packageName: String?): Boolean {
+        if (sendPendingIntentWithBal(contentIntent)) return true
+        return launchPackage(packageName)
+    }
+
+    fun openNotification(notification: IslandActivity.Notification) {
+        launchActivityTarget(notification.contentIntent, notification.packageName)
         removeNotificationFromQueue(notification.id)
         isExpanded = false
         recomputeState()
     }
 
     fun openNavigation(nav: IslandActivity.Navigation) {
-        try {
-            nav.contentIntent?.send()
-        } catch (_: Throwable) {
-            context.packageManager.getLaunchIntentForPackage(nav.packageName)?.let {
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(it)
-            }
-        }
+        launchActivityTarget(nav.contentIntent, nav.packageName)
+        isExpanded = false
+        recomputeState()
+    }
+
+    fun openMedia(media: IslandActivity.Media) {
+        launchActivityTarget(media.contentIntent, media.packageName)
+        isExpanded = false
+        recomputeState()
+    }
+
+    fun openDownload(dl: IslandActivity.DownloadProgress) {
+        launchActivityTarget(dl.contentIntent, dl.packageName)
         isExpanded = false
         recomputeState()
     }
@@ -1322,10 +1493,7 @@ class IslandStateEngine(
             isExpanded = true
             recomputeState()
         } else {
-            try {
-                action.actionIntent?.send()
-            } catch (_: Throwable) {
-            }
+            sendPendingIntentWithBal(action.actionIntent)
             activeNotification?.let { removeNotificationFromQueue(it.id) }
             if (notificationQueue.isEmpty()) {
                 isExpanded = false
@@ -1352,7 +1520,7 @@ class IslandStateEngine(
                     putCharSequence(action.remoteInput.resultKey, trimmed)
                 }
                 RemoteInput.addResultsToIntent(arrayOf(action.remoteInput), replyIntent, bundle)
-                action.actionIntent.send(context, 0, replyIntent)
+                sendPendingIntentWithBal(action.actionIntent, replyIntent)
             } catch (_: Throwable) {
             }
         }
@@ -1363,7 +1531,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.ACTION_CONFIRMED,
-                title = if (isEn) "Sent" else "Отправлено",
+                title = "Sent",
                 subtitle = trimmed,
                 accentColorArgb = 0xFF30D158
             ),
@@ -1381,6 +1549,17 @@ class IslandStateEngine(
         )
         isExpanded = false
         ensureCallTicker()
+        recomputeState()
+    }
+
+    fun toggleCallMute() {
+        scheduleAutoCollapse()
+        val call = activeCall ?: return
+        val nextMuted = !call.isMicMuted
+        activeCall = call.copy(isMicMuted = nextMuted)
+        if (!call.isSimulated) {
+            callControlDelegate?.setMicrophoneMute(nextMuted)
+        }
         recomputeState()
     }
 
@@ -1474,10 +1653,7 @@ class IslandStateEngine(
 
     fun stopScreenRecording() {
         val rec = activeScreenRecording ?: return
-        try {
-            rec.stopIntent?.send()
-        } catch (_: Throwable) {
-        }
+        sendPendingIntentWithBal(rec.stopIntent)
         if (!rec.isSimulated && rec.id != "screen_rec") {
             notificationDelegate?.dismissNotification(rec.id)
         }
@@ -1486,10 +1662,7 @@ class IslandStateEngine(
 
     fun stopVoiceMemo() {
         val memo = activeVoiceMemo ?: return
-        try {
-            memo.stopIntent?.send()
-        } catch (_: Throwable) {
-        }
+        sendPendingIntentWithBal(memo.stopIntent)
         if (!memo.isSimulated && memo.id != "voice_memo") {
             notificationDelegate?.dismissNotification(memo.id)
         }
@@ -1511,6 +1684,12 @@ class IslandStateEngine(
         isExpanded = false
         hiddenMediaSignature = null
         hiddenNavSignature = null
+        hiddenDownloadIds.clear()
+        hiddenTimerIds.clear()
+        hiddenStopwatchIds.clear()
+        hiddenCastIds.clear()
+        hiddenScreenRecIds.clear()
+        hiddenVoiceMemoIds.clear()
         torchHiddenBySwipe = false
         if (activeCall?.isSimulated == true) activeCall = null
         notificationQueue.removeAll { it.isSimulated }
@@ -1562,33 +1741,33 @@ class IslandStateEngine(
         val steps = listOf(
             IslandActivity.Navigation(
                 id = "sim_nav",
-                appName = if (isEn) "Yandex Maps" else "Яндекс Карты",
+                appName = "Yandex Maps",
                 packageName = "ru.yandex.yandexmaps",
-                distanceText = if (isEn) "350 m" else "350 м",
-                instruction = if (isEn) "Turn right onto Tverskaya St" else "Поверните направо на ул. Тверская",
-                etaText = if (isEn) "12 min • 4.8 km" else "12 мин • 4,8 км",
+                distanceText = "350 m",
+                instruction = "Turn right onto Tverskaya St",
+                etaText = "12 min • 4.8 km",
                 direction = ManeuverDirection.RIGHT,
                 accentColorArgb = 0xFF30D158,
                 isSimulated = true
             ),
             IslandActivity.Navigation(
                 id = "sim_nav",
-                appName = if (isEn) "Google Maps" else "Google Карты",
+                appName = "Google Maps",
                 packageName = "com.google.android.apps.maps",
-                distanceText = if (isEn) "120 m" else "120 м",
-                instruction = if (isEn) "Keep left onto Garden Ring" else "Держитесь левее на Садовое кольцо",
-                etaText = if (isEn) "10 min • 4.4 km" else "10 мин • 4,4 км",
+                distanceText = "120 m",
+                instruction = "Keep left onto Garden Ring",
+                etaText = "10 min • 4.4 km",
                 direction = ManeuverDirection.SLIGHT_LEFT,
                 accentColorArgb = 0xFF0A84FF,
                 isSimulated = true
             ),
             IslandActivity.Navigation(
                 id = "sim_nav",
-                appName = if (isEn) "Yandex Maps" else "Яндекс Карты",
+                appName = "Yandex Maps",
                 packageName = "ru.yandex.yandexmaps",
-                distanceText = if (isEn) "80 m" else "80 м",
-                instruction = if (isEn) "Take 2nd exit at roundabout" else "2-й съезд с кругового движения",
-                etaText = if (isEn) "9 min • 4.2 km" else "9 мин • 4,2 км",
+                distanceText = "80 m",
+                instruction = "Take 2nd exit at roundabout",
+                etaText = "9 min • 4.2 km",
                 direction = ManeuverDirection.ROUNDABOUT,
                 accentColorArgb = 0xFF30D158,
                 isSimulated = true
@@ -1611,8 +1790,8 @@ class IslandStateEngine(
     fun triggerTestIncomingCall() {
         preferredOrderIds.clear()
         activeCall = IslandActivity.Call(
-            callerName = if (isEn) "Tania Castillo" else "Татьяна Соколова",
-            callerSubtitle = if (isEn) "mobile" else "мобильный",
+            callerName = "Tania Castillo",
+            callerSubtitle = "mobile",
             status = CallStatus.INCOMING,
             isSimulated = true
         )
@@ -1622,27 +1801,22 @@ class IslandStateEngine(
     }
 
     fun triggerTestNotification() {
-        val isEn = currentSettings.appLanguage == AppLanguage.EN
         onNotificationPosted(
             IslandActivity.Notification(
                 id = "sim_notif_${System.currentTimeMillis()}",
                 packageName = context.packageName,
                 appName = "Telegram",
                 appIcon = createSimulatedBadgeArt(0xFF2AABEE, "TG"),
-                title = if (isEn) "Alina Morozova" else "Алина Морозова",
-                text = if (isEn) {
-                    "Hey! Check out the new Dynamic Island — swipe sideways to dismiss, and Reply works right inside 🔥"
-                } else {
-                    "Привет! Зацени новый Dynamic Island — свайп вбок убирает, а «Ответить» работает прямо внутри 🔥"
-                },
+                title = "Alina Morozova",
+                text = "Hey! Check out the new Dynamic Island — swipe sideways to dismiss, and Reply works right inside 🔥",
                 accentColorArgb = 0xFF2AABEE,
                 actions = listOf(
                     NotificationActionItem(
-                        title = if (isEn) "Reply" else "Ответить",
+                        title = "Reply",
                         isSimulatedReply = true
                     ),
                     NotificationActionItem(
-                        title = if (isEn) "Mark Read" else "Прочитано",
+                        title = "Mark Read",
                         isSimulatedReply = false
                     )
                 ),
@@ -1654,6 +1828,7 @@ class IslandStateEngine(
     fun triggerTestDownloadProgress() {
         val downloadId = "sim_dl"
         dismissedDownloadIds.remove(downloadId)
+        hiddenDownloadIds.remove(downloadId)
         scope.launch {
             for (pct in listOf(18, 42, 68, 89, 100)) {
                 if (dismissedDownloadIds.contains(downloadId)) break
@@ -1713,7 +1888,7 @@ class IslandStateEngine(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.BLUETOOTH_CONNECTED,
                 title = "AirPods Pro",
-                subtitle = if (isEn) "Connected" else "Подключено",
+                subtitle = "Connected",
                 batteryPercent = 94,
                 accentColorArgb = 0xFF0A84FF
             ),
@@ -1725,7 +1900,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.CHARGING,
-                title = if (isEn) "Charging" else "Зарядка",
+                title = "Charging",
                 batteryPercent = 82,
                 progress = 0.82f,
                 accentColorArgb = 0xFF30D158
@@ -1738,7 +1913,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.LOW_BATTERY,
-                title = if (isEn) "Low Battery" else "Низкий заряд",
+                title = "Low Battery",
                 batteryPercent = 15,
                 progress = 0.15f,
                 accentColorArgb = 0xFFFF453A
@@ -1751,7 +1926,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = if (silent) IndicatorType.SILENT else IndicatorType.RINGER_NORMAL,
-                title = if (silent) (if (isEn) "Silent" else "Без звука") else (if (isEn) "Ring" else "Звук"),
+                title = if (silent) "Silent" else "Ring",
                 accentColorArgb = if (silent) 0xFFFF453A else 0xFF30D158
             ),
             durationMs = 2600L
@@ -1768,7 +1943,7 @@ class IslandStateEngine(
 
     fun triggerTestTimer(seconds: Int = 90) {
         activeTimer = IslandActivity.Timer(
-            label = if (isEn) "Timer" else "Таймер",
+            label = "Timer",
             remainingMs = seconds * 1000L,
             totalMs = seconds * 1000L,
             isPaused = false,
@@ -1782,7 +1957,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.FACE_UNLOCK,
-                title = if (isEn) "Face ID" else "Разблокировка",
+                title = "Face ID",
                 accentColorArgb = 0xFF30D158
             ),
             durationMs = 2200L
@@ -1817,7 +1992,7 @@ class IslandStateEngine(
             onVoiceMemoUpdated(
                 IslandActivity.VoiceMemo(
                     id = "sim_voice_memo",
-                    label = if (isEn) "Voice Memo" else "Диктофон",
+                    label = "Voice Memo",
                     durationSec = 4L,
                     isSimulated = true
                 )
@@ -1835,7 +2010,7 @@ class IslandStateEngine(
         showSystemIndicator(
             IslandActivity.SystemIndicator(
                 type = IndicatorType.FIND_MY,
-                title = if (isEn) "Find My" else "Поиск",
+                title = "Find My",
                 accentColorArgb = 0xFF30D158
             ),
             durationMs = 3000L
@@ -1854,11 +2029,10 @@ class IslandStateEngine(
         if (activeStopwatch != null) {
             resetStopwatch()
         } else {
-            val label = if (isEn) "Stopwatch" else "Секундомер"
             onRealStopwatchDetected(
                 IslandActivity.Stopwatch(
                     id = "sim_stopwatch",
-                    label = label,
+                    label = "Stopwatch",
                     elapsedMs = 0L,
                     isRunning = true,
                     isSimulated = true
@@ -1884,40 +2058,34 @@ class IslandStateEngine(
         val next = activeCast == null
         onCastStateChanged(
             active = next,
-            deviceName = if (isEn) "Living Room TV" else "ТВ в гостиной",
-            appName = if (isEn) "Screen Cast" else "Трансляция",
+            deviceName = "Living Room TV",
+            appName = "Screen Cast",
             id = "sim_cast",
             isSimulated = true
         )
     }
 
     fun triggerTestQuickShare() {
-        val isEn = currentSettings.appLanguage == AppLanguage.EN
         onQuickShareEvent(
             title = "Quick Share",
-            subtitle = if (isEn) "IMG_2049.jpg received" else "IMG_2049.jpg получено"
+            subtitle = "IMG_2049.jpg"
         )
     }
 
     fun triggerTestNotificationStack() {
         val now = System.currentTimeMillis()
-        val isEn = currentSettings.appLanguage == AppLanguage.EN
         onNotificationPosted(
             IslandActivity.Notification(
                 id = "sim_stack_1_$now",
                 packageName = "org.telegram.messenger",
                 appName = "Telegram",
                 appIcon = createSimulatedBadgeArt(0xFF2AABEE, "TG"),
-                title = if (isEn) "Maxim" else "Максим",
-                text = if (isEn) {
-                    "Sent the new island mockups — try swiping through the notification stack!"
-                } else {
-                    "Скинул макеты нового острова, посмотри стек уведомлений!"
-                },
+                title = "Maxim",
+                text = "Sent the new island mockups — try swiping through the notification stack!",
                 accentColorArgb = 0xFF2AABEE,
                 actions = listOf(
                     NotificationActionItem(
-                        title = if (isEn) "Reply" else "Ответить",
+                        title = "Reply",
                         isSimulatedReply = true
                     )
                 ),
@@ -1931,11 +2099,7 @@ class IslandStateEngine(
                 appName = "Gmail",
                 appIcon = createSimulatedBadgeArt(0xFFEA4335, "GM"),
                 title = "GitHub Build",
-                text = if (isEn) {
-                    "Release workflow succeeded for Dynamic Island v2.4"
-                } else {
-                    "Сборка релиза Dynamic Island v2.4 завершена успешно"
-                },
+                text = "Release workflow succeeded for Dynamic Island v2.4",
                 accentColorArgb = 0xFFEA4335,
                 isSimulated = true
             )
@@ -1947,11 +2111,7 @@ class IslandStateEngine(
                 appName = "Spotify",
                 appIcon = createSimulatedBadgeArt(0xFF1DB954, "SP"),
                 title = "Release Radar",
-                text = if (isEn) {
-                    "Your updated Friday new-music mix is ready"
-                } else {
-                    "Обновлённый плейлист новинок уже ждёт вас"
-                },
+                text = "Your updated Friday new-music mix is ready",
                 accentColorArgb = 0xFF1DB954,
                 isSimulated = true
             )
@@ -2012,7 +2172,7 @@ class IslandStateEngine(
                     showSystemIndicator(
                         IslandActivity.SystemIndicator(
                             type = IndicatorType.SILENT,
-                            title = if (isEn) "Timer Done" else "Таймер истёк",
+                            title = "Timer Done",
                             subtitle = "00:00",
                             accentColorArgb = 0xFFFF9F0A
                         ),
@@ -2150,17 +2310,41 @@ class IslandStateEngine(
             return
         }
 
-        val call = activeCall
+        val fgPkg = foregroundPackage
+        fun <T : IslandActivity> T?.visibleForApp(pkgOf: (T) -> String?): T? {
+            val item = this ?: return null
+            if (!item.isSimulated && fgPkg != null && pkgOf(item) == fgPkg) return null
+            return item
+        }
+
+        val visibleNotifQueue = notificationQueue.filter {
+            it.isSimulated || fgPkg == null || it.packageName != fgPkg
+        }
+        val call = activeCall.visibleForApp { it.packageName }
         val toast = activeToast
-        val notif = activeNotification
-        val nav = activeNavigation?.takeUnless { "${it.distanceText}|${it.instruction}" == hiddenNavSignature }
-        val screenRec = activeScreenRecording
+        val notif = activeNotification?.takeIf { it in visibleNotifQueue } ?: visibleNotifQueue.firstOrNull()
+        val nav = activeNavigation
+            ?.takeUnless { "${it.distanceText}|${it.instruction}" == hiddenNavSignature }
+            .visibleForApp { it.packageName }
+        val screenRec = activeScreenRecording?.takeUnless { it.id in hiddenScreenRecIds }
         val voiceMemo = activeVoiceMemo
+            ?.takeUnless { it.id in hiddenVoiceMemoIds }
+            .visibleForApp { it.packageName }
         val download = activeDownload
-        val media = activeMedia?.takeUnless { "${it.trackTitle}|${it.artist}" == hiddenMediaSignature }
+            ?.takeUnless { it.id in hiddenDownloadIds }
+            .visibleForApp { it.packageName }
+        val media = activeMedia
+            ?.takeUnless { "${it.trackTitle}|${it.artist}" == hiddenMediaSignature }
+            .visibleForApp { it.packageName }
         val timer = activeTimer
+            ?.takeUnless { it.id in hiddenTimerIds }
+            .visibleForApp { it.packageName }
         val stopwatch = activeStopwatch
+            ?.takeUnless { it.id in hiddenStopwatchIds }
+            .visibleForApp { it.packageName }
         val cast = activeCast
+            ?.takeUnless { it.id in hiddenCastIds }
+            .visibleForApp { it.packageName }
         val torch = activeTorch?.takeUnless { torchHiddenBySwipe }
 
         val defaultOngoing = ArrayList<IslandActivity>(8).apply {
@@ -2188,8 +2372,8 @@ class IslandStateEngine(
             orderedOngoing = prioritizedFromPrefs + remainingOngoing
         }
 
-        val allEvents = ArrayList<IslandActivity>(notificationQueue.size + orderedOngoing.size + 1).apply {
-            addAll(notificationQueue)
+        val allEvents = ArrayList<IslandActivity>(visibleNotifQueue.size + orderedOngoing.size + 1).apply {
+            addAll(visibleNotifQueue)
             toast?.let { add(it) }
             addAll(orderedOngoing)
         }
@@ -2262,6 +2446,12 @@ class IslandStateEngine(
             allEvents
         }
 
+        val resolvedNotifIndex = if (notif != null) {
+            visibleNotifQueue.indexOfFirst { it.id == notif.id }.coerceAtLeast(0)
+        } else {
+            0
+        }
+
         _uiState.update {
             it.copy(
                 presentationMode = mode,
@@ -2281,8 +2471,8 @@ class IslandStateEngine(
                 activeReplyAction = activeReplyAction,
                 activeActivities = resolvedEvents,
                 isAllEventsOpen = isAllEventsOpen,
-                notificationQueue = notificationQueue.toList(),
-                currentNotificationIndex = currentNotificationIndex,
+                notificationQueue = visibleNotifQueue,
+                currentNotificationIndex = resolvedNotifIndex,
                 isCurrentNotificationPriority = notif?.let { n -> isPackagePriority(n.packageName) } == true,
                 observedAppPackages = observedPackagesSnapshot
             )

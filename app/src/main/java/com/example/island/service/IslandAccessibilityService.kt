@@ -131,6 +131,10 @@ class IslandAccessibilityService :
         if (!currentState.settings.isEnabled) return
         if (powerManager?.isInteractive == false) return
 
+        detectActiveApplicationPackage(event)?.let { activePkg ->
+            stateEngine.onForegroundPackageChanged(activePkg)
+        }
+
         val locked = keyguardManager?.isKeyguardLocked == true
         if (!currentState.settings.hideInFullscreenApps) {
             if (currentState.isDeviceLocked != locked || currentState.isFullscreenApp) {
@@ -171,6 +175,34 @@ class IslandAccessibilityService :
             false
         }
         stateEngine.updateEnvironment(landscape = landscape, fullscreen = fullscreen)
+    }
+
+    private fun detectActiveApplicationPackage(event: AccessibilityEvent?): String? {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        var fallbackAppPkg: String? = null
+        for (i in windowList.indices) {
+            val win = windowList[i]
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val rootNode = runCatching { win.root }.getOrNull()
+            val pkg = rootNode?.packageName?.toString()
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                rootNode?.recycle()
+            }
+            if (!pkg.isNullOrBlank() && pkg != "com.android.systemui") {
+                if (win.isActive) return pkg
+                if (fallbackAppPkg == null) fallbackAppPkg = pkg
+            }
+        }
+        if (fallbackAppPkg != null) return fallbackAppPkg
+
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val eventPkg = event.packageName?.toString()
+            if (!eventPkg.isNullOrBlank() && eventPkg != "com.android.systemui") {
+                return eventPkg
+            }
+        }
+        return null
     }
 
     private fun detectFullscreenForegroundApp(): Boolean {

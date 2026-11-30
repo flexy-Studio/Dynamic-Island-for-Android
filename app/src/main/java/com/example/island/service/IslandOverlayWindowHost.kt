@@ -99,6 +99,7 @@ class IslandOverlayWindowHost(
             override fun onMediaNext() = engine.mediaNext()
             override fun onMediaPrevious() = engine.mediaPrevious()
             override fun onMediaSeek(positionMs: Long) = engine.mediaSeekTo(positionMs)
+            override fun onOpenMedia(media: IslandActivity.Media) = engine.openMedia(media)
             override fun onOpenNotification(notification: IslandActivity.Notification) =
                 engine.openNotification(notification)
             override fun onDismissNotification() = engine.dismissNotification()
@@ -109,8 +110,11 @@ class IslandOverlayWindowHost(
             override fun onNextNotificationInStack() = engine.nextNotificationInStack()
             override fun onPreviousNotificationInStack() = engine.previousNotificationInStack()
             override fun onOpenNavigation(nav: IslandActivity.Navigation) = engine.openNavigation(nav)
+            override fun onOpenDownload(download: IslandActivity.DownloadProgress) =
+                engine.openDownload(download)
             override fun onAcceptCall() = engine.acceptCall()
             override fun onEndCall() = engine.endOrDeclineCall()
+            override fun onToggleCallMute() = engine.toggleCallMute()
             override fun onToggleTimerPause() = engine.toggleTimerPause()
             override fun onCancelTimer() = engine.cancelTimer()
             override fun onToggleStopwatchPause() = engine.toggleStopwatchPause()
@@ -166,6 +170,16 @@ class IslandOverlayWindowHost(
         }
 
         val rootContainer = object : FrameLayout(context) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.action == MotionEvent.ACTION_OUTSIDE &&
+                    engine.uiState.value.presentationMode == IslandPresentationMode.EXPANDED &&
+                    !engine.uiState.value.isAllEventsOpen
+                ) {
+                    engine.collapse()
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK &&
                     event.action == KeyEvent.ACTION_UP &&

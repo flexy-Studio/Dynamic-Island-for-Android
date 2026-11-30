@@ -32,12 +32,22 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -51,7 +61,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.island.localization.AppStrings
 import com.example.island.localization.LocalAppStrings
+import com.example.island.model.IslandPresentationMode
 import com.example.island.ui.AllEventsFullScreenOverlay
+import com.example.island.ui.LocalIslandBoundsReporter
 import com.example.ui.screens.CustomizationScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LanguageSelectionScreen
@@ -108,7 +120,13 @@ private fun DynamicIslandCompanionApp(
 
     val appStrings = AppStrings.forLanguage(islandState.settings.appLanguage)
 
-    CompositionLocalProvider(LocalAppStrings provides appStrings) {
+    var islandWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    var rootOriginInWindow by remember { mutableStateOf<Rect?>(null) }
+
+    CompositionLocalProvider(
+        LocalAppStrings provides appStrings,
+        LocalIslandBoundsReporter provides { rect -> islandWindowBounds = rect }
+    ) {
         when {
             !islandState.isSettingsLoaded -> {
                 Box(
@@ -142,6 +160,30 @@ private fun DynamicIslandCompanionApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(ObsidianBackground)
+                        .onGloballyPositioned { coords ->
+                            rootOriginInWindow = coords.boundsInWindow()
+                        }
+                        .pointerInput(islandState.presentationMode, islandState.isAllEventsOpen) {
+                            if (islandState.presentationMode != IslandPresentationMode.EXPANDED || islandState.isAllEventsOpen) {
+                                return@pointerInput
+                            }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val pillRect = islandWindowBounds
+                                val rootRect = rootOriginInWindow
+                                if (pillRect != null && rootRect != null) {
+                                    val touchWindowX = rootRect.left + down.position.x
+                                    val touchWindowY = rootRect.top + down.position.y
+                                    if (touchWindowX < pillRect.left ||
+                                        touchWindowX > pillRect.right ||
+                                        touchWindowY < pillRect.top ||
+                                        touchWindowY > pillRect.bottom
+                                    ) {
+                                        viewModel.islandCallbacks.onCollapse()
+                                    }
+                                }
+                            }
+                        }
                 ) {
                     val useRail = maxWidth >= 640.dp
 
