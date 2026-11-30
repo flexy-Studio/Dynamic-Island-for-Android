@@ -1,6 +1,8 @@
 package com.example.island.service
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.Person
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -35,6 +37,7 @@ import com.example.island.data.BitmapUtils
 import com.example.island.engine.IslandStateEngine
 import com.example.island.engine.MediaControlDelegate
 import com.example.island.engine.NotificationDelegate
+import com.example.island.model.CallStatus
 import com.example.island.model.IslandActivity
 import com.example.island.model.ManeuverDirection
 import com.example.island.model.NotificationActionItem
@@ -359,6 +362,8 @@ class IslandNotificationListenerService : NotificationListenerService() {
                 val pkg = sbn.packageName
                 val isOngoingOrService = (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE)) != 0
                 if (isOngoingOrService ||
+                    n.category == Notification.CATEGORY_CALL ||
+                    pkg in callAndTelecomPackages ||
                     isClockPackageName(pkg) ||
                     isScreenRecorderPackage(pkg) ||
                     isVoiceRecorderPackage(pkg) ||
@@ -463,6 +468,37 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isServiceOrOngoing = isOngoing || (notif.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
         val usesChronometer = extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true
+        val chronometerCountDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            extras?.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false) == true ||
+                extras?.getBoolean("android.chronometerCountDown", false) == true
+        } else {
+            false
+        }
+
+        // Intercept real Telecom/Dialer & VoIP calls before generic notification handling
+        val extractedCall = extractCallActivityIfCallNotification(
+            statusBar = statusBar,
+            notif = notif,
+            pkg = pkg,
+            title = title,
+            bigTitle = bigTitle,
+            text = text,
+            subText = subText,
+            infoText = infoText,
+            summaryText = summaryText,
+            textLines = textLines,
+            tickerText = tickerText,
+            channelLower = channelLower,
+            actionsLower = actionsLower,
+            combinedLower = combinedLower,
+            isServiceOrOngoing = isServiceOrOngoing,
+            usesChronometer = usesChronometer,
+            chronometerCountDown = chronometerCountDown
+        )
+        if (extractedCall != null) {
+            stateEngine.onCallNotificationUpdated(extractedCall)
+            return
+        }
 
         // Check Quick Share / Nearby Share transfer notifications (including Samsung ShareLive)
         val isQuickSharePkg = pkg == "com.samsung.android.app.sharelive" ||
@@ -709,12 +745,6 @@ class IslandNotificationListenerService : NotificationListenerService() {
             notif.category == "stopwatch" ||
             notif.category == "timer" ||
             (notif.category == Notification.CATEGORY_ALARM && usesChronometer)
-        val chronometerCountDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            extras?.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false) == true ||
-                extras?.getBoolean("android.chronometerCountDown", false) == true
-        } else {
-            false
-        }
         if (isClockPackage) {
             val handledClock = handleClockNotification(
                 statusBar = statusBar,
@@ -736,7 +766,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
             if (handledClock) return
         }
 
-        if (isServiceOrOngoing && notif.category != Notification.CATEGORY_CALL) {
+        if (isServiceOrOngoing || notif.category == Notification.CATEGORY_CALL) {
             return
         }
 
@@ -785,6 +815,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
         if (activeNavCandidates.remove(key) != null) {
             publishBestNavigationCandidate(stateEngine, removedKey = key)
         }
+        stateEngine.onCallNotificationRemoved(key)
         stateEngine.onNotificationRemoved(key)
         val removedPkg = sbn.packageName
         if (removedPkg == activeScreenRecPkg) activeScreenRecPkg = null
@@ -1048,6 +1079,289 @@ class IslandNotificationListenerService : NotificationListenerService() {
         if (pkg in screenRecorderPackages) return true
         val lower = pkg.lowercase()
         return lower.contains("screenrec") || lower.contains("smartcapture") || lower.contains("screen.recorder")
+    }
+
+    private inline fun <reified T : android.os.Parcelable> getParcelableExtraCompat(
+        extras: Bundle?,
+        key: String
+    ): T? {
+        if (extras == null) return null
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelable(key, T::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelable(key)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractCallActivityIfCallNotification(
+        statusBar: StatusBarNotification,
+        notif: Notification,
+        pkg: String,
+        title: String,
+        bigTitle: String,
+        text: String,
+        subText: String,
+        infoText: String,
+        summaryText: String,
+        textLines: List<String>,
+        tickerText: String,
+        channelLower: String,
+        actionsLower: List<String>,
+        combinedLower: String,
+        isServiceOrOngoing: Boolean,
+        usesChronometer: Boolean,
+        chronometerCountDown: Boolean
+    ): IslandActivity.Call? {
+        val extras = notif.extras
+        val isTelecomPkg = pkg in callAndTelecomPackages ||
+            pkg.contains("incallui", ignoreCase = true) ||
+            pkg.contains("dialer", ignoreCase = true) ||
+            pkg.contains("telecom", ignoreCase = true)
+        val isVoipPkg = pkg in messengerVoipPackages
+
+        val extraAnswerIntent = getParcelableExtraCompat<PendingIntent>(extras, "android.answerIntent")
+        val extraDeclineIntent = getParcelableExtraCompat<PendingIntent>(extras, "android.declineIntent")
+        val extraHangUpIntent = getParcelableExtraCompat<PendingIntent>(extras, "android.hangUpIntent")
+        val callType = extras?.getInt("android.callType", -1) ?: -1
+        val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getParcelableExtraCompat<Person>(extras, "android.callPerson")?.name?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
+        val convTitle = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+
+        val hasCallStyleMeta = callType in 1..4 ||
+            extraAnswerIntent != null ||
+            extraDeclineIntent != null ||
+            extraHangUpIntent != null ||
+            personName.isNotEmpty() ||
+            extras?.getString("android.template")?.contains("CallStyle", ignoreCase = true) == true
+
+        val isMissedOrVoicemail = combinedLower.contains("пропущен") ||
+            combinedLower.contains("missed call") ||
+            combinedLower.contains("missed") ||
+            combinedLower.contains("голосовая почта") ||
+            combinedLower.contains("voicemail") ||
+            channelLower.contains("missed")
+        if (isMissedOrVoicemail) return null
+
+        val hasCallActionWords = actionsLower.any { act ->
+            act.contains("ответить") || act.contains("принять") ||
+                act.contains("сброс") || act.contains("отклон") ||
+                act.contains("заверш") || act.contains("отбой") ||
+                act.contains("answer") || act.contains("accept") ||
+                act.contains("decline") || act.contains("reject") ||
+                act.contains("hang up") || act.contains("hangup") ||
+                act.contains("end call") || act == "end" ||
+                act.contains("микрофон") || act.contains("mute")
+        }
+
+        val hasCallStatusWords = combinedLower.contains("входящ") ||
+            combinedLower.contains("исходящ") ||
+            combinedLower.contains("набор") ||
+            combinedLower.contains("текущий вызов") ||
+            combinedLower.contains("активный вызов") ||
+            combinedLower.contains("голосовой вызов") ||
+            combinedLower.contains("видеовызов") ||
+            combinedLower.contains("incoming call") ||
+            combinedLower.contains("outgoing call") ||
+            combinedLower.contains("ongoing call") ||
+            combinedLower.contains("active call") ||
+            combinedLower.contains("voice call") ||
+            combinedLower.contains("video call") ||
+            combinedLower.contains("dialing") ||
+            combinedLower.contains("ringing")
+
+        val isCallNotification = when {
+            notif.category == Notification.CATEGORY_CALL -> true
+            hasCallStyleMeta -> true
+            isTelecomPkg && (isServiceOrOngoing || hasCallActionWords || hasCallStatusWords) -> true
+            isVoipPkg && isServiceOrOngoing && (hasCallActionWords || hasCallStatusWords) -> true
+            else -> false
+        }
+        if (!isCallNotification) return null
+
+        var actionAnswer: PendingIntent? = extraAnswerIntent
+        var actionDecline: PendingIntent? = extraDeclineIntent
+        var actionHangUp: PendingIntent? = extraHangUpIntent
+        var actionMute: PendingIntent? = null
+
+        notif.actions?.forEach { action ->
+            val intent = action.actionIntent ?: return@forEach
+            val t = action.title?.toString()?.trim()?.lowercase().orEmpty()
+            if (t.isEmpty()) return@forEach
+            when {
+                t.contains("микрофон") || t.contains("заглуш") || t.contains("без звука") || t.contains("mute") || t == "mic" -> {
+                    if (actionMute == null) actionMute = intent
+                }
+                t.contains("ответить") || t.contains("принять") || t.contains("поднять") ||
+                    t.contains("answer") || t.contains("accept") || t.contains("pick up") ||
+                    t == "join" || t.contains("присоединит") -> {
+                    if (actionAnswer == null) actionAnswer = intent
+                }
+                t.contains("отклон") || t.contains("сброс") || t.contains("игнор") ||
+                    t.contains("decline") || t.contains("reject") || t.contains("ignore") -> {
+                    if (actionDecline == null) actionDecline = intent
+                }
+                t.contains("заверш") || t.contains("отбой") || t.contains("полож") ||
+                    t.contains("hang up") || t.contains("hangup") || t.contains("end call") ||
+                    t == "end" || t == "leave" || t.contains("выйти") || t.contains("disconnect") -> {
+                    if (actionHangUp == null) actionHangUp = intent
+                }
+            }
+        }
+
+        val remoteSnap = extractRemoteClockSnapshot(pkg, notif)
+        val extraStrings = collectExtraStrings(extras)
+        val allCallTexts = (listOf(personName, convTitle, bigTitle, title, text, subText, infoText, summaryText, tickerText) +
+            textLines + remoteSnap.texts + extraStrings)
+            .filter { it.isNotBlank() }
+            .distinct()
+        val fullCallLower = allCallTexts.joinToString(" ").lowercase()
+
+        val hasIncomingWords = fullCallLower.contains("входящ") ||
+            fullCallLower.contains("incoming") ||
+            fullCallLower.contains("звонит вам") ||
+            fullCallLower.contains("is calling")
+
+        val hasDialingWords = fullCallLower.contains("набор") ||
+            fullCallLower.contains("дозвон") ||
+            fullCallLower.contains("гудк") ||
+            fullCallLower.contains("соединен") ||
+            fullCallLower.contains("исходящ") ||
+            fullCallLower.contains("ожидан") ||
+            fullCallLower.contains("звоним") ||
+            fullCallLower.contains("вызов...") ||
+            fullCallLower.contains("dialing") ||
+            fullCallLower.contains("dialling") ||
+            fullCallLower.contains("ringing") ||
+            fullCallLower.contains("connecting") ||
+            fullCallLower.contains("reconnecting") ||
+            fullCallLower.contains("calling...") ||
+            fullCallLower.contains("calling") && !fullCallLower.contains("ongoing") ||
+            fullCallLower.contains("outgoing") ||
+            fullCallLower.contains("waiting")
+
+        val parsedClockMs = parseClockDurationMs(allCallTexts)
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val hasValidChrono = (usesChronometer && !chronometerCountDown && notif.`when` in 1L..nowWall) ||
+            (remoteSnap.chronometerBaseMs != null && remoteSnap.chronometerCountDown != true &&
+                (remoteSnap.chronometerBaseMs > 1_000_000_000_000L && remoteSnap.chronometerBaseMs <= nowWall ||
+                    remoteSnap.chronometerBaseMs in 1L..nowElapsed)) ||
+            parsedClockMs != null
+
+        val status = when {
+            callType == 1 || extraAnswerIntent != null || (actionAnswer != null && !hasValidChrono) || hasIncomingWords -> {
+                CallStatus.INCOMING
+            }
+            hasDialingWords || !hasValidChrono -> {
+                CallStatus.OUTGOING
+            }
+            else -> {
+                CallStatus.ACTIVE
+            }
+        }
+
+        val appLabel = resolveAppLabel(pkg)
+        val resolvedCallerName = resolveCallerNameCandidate(
+            orderedCandidates = listOf(personName, convTitle, bigTitle, title) + remoteSnap.texts + listOf(text, subText),
+            appLabel = appLabel
+        ) ?: title.ifBlank { bigTitle }.ifBlank { appLabel }.ifBlank { "Call" }
+
+        val subtitle = resolveCallerSubtitle(
+            candidates = listOf(subText, text, infoText) + remoteSnap.texts,
+            callerName = resolvedCallerName,
+            appLabel = appLabel,
+            isVoip = isVoipPkg || !isTelecomPkg
+        )
+
+        val elapsedSec = if (status == CallStatus.ACTIVE) {
+            resolveElapsedSeconds(
+                notif = notif,
+                remoteBase = remoteSnap.chronometerBaseMs,
+                textCandidates = allCallTexts
+            )
+        } else {
+            0L
+        }
+
+        return IslandActivity.Call(
+            id = statusBar.key,
+            callerName = resolvedCallerName,
+            callerSubtitle = subtitle,
+            status = status,
+            startedAtMs = if (status == CallStatus.ACTIVE) nowWall - elapsedSec * 1000L else nowWall,
+            durationSec = elapsedSec,
+            packageName = pkg,
+            contentIntent = notif.contentIntent,
+            answerIntent = if (status == CallStatus.INCOMING) actionAnswer else null,
+            declineIntent = actionDecline ?: actionHangUp,
+            hangUpIntent = actionHangUp ?: actionDecline,
+            muteIntent = actionMute,
+            isVoipCall = isVoipPkg || !isTelecomPkg,
+            isSimulated = false
+        )
+    }
+
+    private fun resolveCallerNameCandidate(
+        orderedCandidates: List<String>,
+        appLabel: String
+    ): String? {
+        val genericExact = setOf(
+            "телефон", "phone", "вызов", "звонок", "call", "вызовы", "calls",
+            "входящий вызов", "исходящий вызов", "текущий вызов", "активный вызов",
+            "голосовой вызов", "видеовызов", "аудиовызов", "набор номера",
+            "incoming call", "outgoing call", "ongoing call", "active call",
+            "voice call", "video call", "calling", "calling...", "dialing", "dialing...",
+            "ringing", "connecting", "mobile", "сотовый", "sim 1", "sim 2",
+            "нажмите, чтобы вернуться к вызову", "tap to return to call"
+        )
+        val timerOnlyRegex = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
+        val appLabelLower = appLabel.trim().lowercase()
+
+        for (raw in orderedCandidates) {
+            val candidate = raw.trim()
+            if (candidate.isEmpty() || candidate.length > 80) continue
+            val lower = candidate.lowercase()
+            if (lower == appLabelLower || lower in genericExact) continue
+            if (timerOnlyRegex.matches(candidate)) continue
+            if (lower.startsWith("вызов:") || lower.startsWith("call:") ||
+                lower.contains("нажмите, чтобы") || lower.contains("tap to return") ||
+                lower.contains("входящий") || lower.contains("исходящ") ||
+                lower.contains("текущий вызов") || lower.contains("ongoing call") ||
+                lower.contains("incoming call") || lower.contains("outgoing call") ||
+                lower.contains("набор номера") || lower.contains("dialing") ||
+                lower.contains("ringing") || lower.contains("connecting")
+            ) {
+                continue
+            }
+            return candidate
+        }
+        return null
+    }
+
+    private fun resolveCallerSubtitle(
+        candidates: List<String>,
+        callerName: String,
+        appLabel: String,
+        isVoip: Boolean
+    ): String {
+        val timerOnlyRegex = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
+        for (raw in candidates) {
+            val s = raw.trim()
+            if (s.isEmpty() || s.equals(callerName, ignoreCase = true)) continue
+            if (timerOnlyRegex.matches(s)) continue
+            val lower = s.lowercase()
+            if (lower.contains("нажмите") || lower.contains("tap to return")) continue
+            if (s.length <= 40) return s
+        }
+        return if (isVoip && appLabel.isNotBlank()) appLabel else "mobile"
     }
 
     private fun isVoiceRecorderPackage(pkg: String): Boolean {

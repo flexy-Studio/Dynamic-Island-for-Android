@@ -1,7 +1,11 @@
 package com.example
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.telephony.TelephonyManager
 import androidx.test.core.app.ApplicationProvider
+import org.robolectric.Shadows.shadowOf
 import com.example.island.data.SettingsRepository
 import com.example.island.engine.CallControlDelegate
 import com.example.island.engine.IslandStateEngine
@@ -688,5 +692,119 @@ class ExampleRobolectricTest {
             )
         )
         assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
+    }
+
+    @Test
+    fun `outgoing call waits without timer until notification confirms active and cleans up on idle`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = IslandStateEngine(context, SettingsRepository(context))
+
+        // Outgoing dialer notification arrives first with caller name and no active chronometer
+        engine.onCallNotificationUpdated(
+            IslandActivity.Call(
+                id = "call_notif_1",
+                packageName = "com.google.android.dialer",
+                callerName = "Анна Петрова",
+                callerSubtitle = "Вызов...",
+                status = CallStatus.OUTGOING,
+                durationSec = 0L,
+                isSimulated = false
+            )
+        )
+        var call = engine.uiState.value.primaryActivity as? IslandActivity.Call
+        assertNotNull(call)
+        assertEquals(CallStatus.OUTGOING, call!!.status)
+        assertEquals("Анна Петрова", call.callerName)
+        assertEquals(0L, call.durationSec)
+
+        // System OFFHOOK must keep status as OUTGOING (not jump to ACTIVE with a timer while still dialing)
+        engine.onTelephonyPhoneStateChanged(TelephonyManager.EXTRA_STATE_OFFHOOK, null, isMicMuted = false)
+        call = engine.uiState.value.primaryActivity as? IslandActivity.Call
+        assertNotNull(call)
+        assertEquals(CallStatus.OUTGOING, call!!.status)
+        assertEquals("Анна Петрова", call.callerName)
+        assertEquals(0L, call.durationSec)
+
+        // Remote party answers -> notification updates with ACTIVE + chronometer
+        engine.onCallNotificationUpdated(
+            IslandActivity.Call(
+                id = "call_notif_1",
+                packageName = "com.google.android.dialer",
+                callerName = "Анна Петрова",
+                callerSubtitle = "Телефон",
+                status = CallStatus.ACTIVE,
+                startedAtMs = System.currentTimeMillis() - 4_000L,
+                durationSec = 4L,
+                isSimulated = false
+            )
+        )
+        call = engine.uiState.value.primaryActivity as? IslandActivity.Call
+        assertNotNull(call)
+        assertEquals(CallStatus.ACTIVE, call!!.status)
+        assertEquals(4L, call.durationSec)
+
+        // Hangup -> IDLE clears call from island
+        engine.onTelephonyPhoneStateChanged(TelephonyManager.EXTRA_STATE_IDLE, null, isMicMuted = false)
+        assertNull(engine.uiState.value.primaryActivity)
+    }
+
+    @Test
+    fun `incoming call notification executes answer and decline pending intents and suppresses duplicate reposts`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = IslandStateEngine(context, SettingsRepository(context))
+
+        val answerPi = PendingIntent.getBroadcast(
+            context,
+            101,
+            Intent("com.example.TEST_ANSWER"),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val declinePi = PendingIntent.getBroadcast(
+            context,
+            102,
+            Intent("com.example.TEST_DECLINE"),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        engine.onCallNotificationUpdated(
+            IslandActivity.Call(
+                id = "incoming_1",
+                packageName = "com.google.android.dialer",
+                callerName = "Максим",
+                callerSubtitle = "Входящий вызов",
+                status = CallStatus.INCOMING,
+                answerIntent = answerPi,
+                declineIntent = declinePi,
+                isSimulated = false
+            )
+        )
+        assertEquals(IslandPresentationMode.EXPANDED, engine.uiState.value.presentationMode)
+        assertEquals("Максим", (engine.uiState.value.primaryActivity as IslandActivity.Call).callerName)
+
+        // Answer invokes PendingIntent and transitions call to ACTIVE
+        engine.acceptCall()
+        val broadcastAfterAnswer = shadowOf(context.applicationContext as android.app.Application).broadcastIntents
+        assertTrue(broadcastAfterAnswer.any { it.action == "com.example.TEST_ANSWER" })
+        val active = engine.uiState.value.primaryActivity as IslandActivity.Call
+        assertEquals(CallStatus.ACTIVE, active.status)
+        assertEquals(IslandPresentationMode.COMPACT, engine.uiState.value.presentationMode)
+
+        // End/Decline invokes decline/hangup PendingIntent and suppresses immediate repost
+        engine.endOrDeclineCall()
+        val broadcastAfterEnd = shadowOf(context.applicationContext as android.app.Application).broadcastIntents
+        assertTrue(broadcastAfterEnd.any { it.action == "com.example.TEST_DECLINE" })
+        assertNull(engine.uiState.value.primaryActivity)
+
+        engine.onCallNotificationUpdated(
+            IslandActivity.Call(
+                id = "incoming_1",
+                packageName = "com.google.android.dialer",
+                callerName = "Максим",
+                callerSubtitle = "Входящий вызов",
+                status = CallStatus.INCOMING,
+                isSimulated = false
+            )
+        )
+        assertNull(engine.uiState.value.primaryActivity)
     }
 }

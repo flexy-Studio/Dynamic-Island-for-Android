@@ -416,6 +416,7 @@ enum class IslandPresentationMode {
 
 enum class CallStatus {
     INCOMING,
+    OUTGOING,
     ACTIVE
 }
 
@@ -548,6 +549,12 @@ sealed interface IslandActivity {
         val durationSec: Long = 0L,
         val isMicMuted: Boolean = false,
         val packageName: String = "",
+        val contentIntent: PendingIntent? = null,
+        val answerIntent: PendingIntent? = null,
+        val declineIntent: PendingIntent? = null,
+        val hangUpIntent: PendingIntent? = null,
+        val muteIntent: PendingIntent? = null,
+        val isVoipCall: Boolean = false,
         override val isSimulated: Boolean = false
     ) : IslandActivity
 

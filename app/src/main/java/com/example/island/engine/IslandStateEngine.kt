@@ -91,6 +91,9 @@ class IslandStateEngine(
     private var activeReplyAction: NotificationActionItem? = null
     private var hiddenMediaSignature: String? = null
     private var hiddenNavKey: String? = null
+    private var hiddenCallId: String? = null
+    private var suppressedCallId: String? = null
+    private var suppressedCallUntilRealtimeMs: Long = 0L
     private var torchHiddenBySwipe = false
     private val dismissedDownloadIds = mutableSetOf<String>()
     private val hiddenDownloadIds = mutableSetOf<String>()
@@ -216,6 +219,9 @@ class IslandStateEngine(
             }
             if (activeNavigation?.packageName == normalized) {
                 hiddenNavKey = null
+            }
+            if (activeCall?.packageName == normalized) {
+                hiddenCallId = null
             }
             activeTimer?.let { timer ->
                 if (timer.packageName == normalized) hiddenTimerIds.remove(timer.id)
@@ -654,6 +660,9 @@ class IslandStateEngine(
     fun onCallStateChanged(call: IslandActivity.Call?) {
         if (!currentSettings.enableCalls && call != null && !call.isSimulated) return
         val isNewCall = activeCall == null && call != null
+        if (call == null || isNewCall || call.id != activeCall?.id || call.status == CallStatus.INCOMING) {
+            hiddenCallId = null
+        }
         activeCall = call
         if (isNewCall) {
             preferredOrderIds.clear()
@@ -663,6 +672,190 @@ class IslandStateEngine(
         }
         ensureCallTicker()
         recomputeState()
+    }
+
+    fun onCallNotificationUpdated(call: IslandActivity.Call) {
+        if (!currentSettings.enableCalls && !call.isSimulated) return
+        val nowRealtime = SystemClock.elapsedRealtime()
+        if (suppressedCallId == call.id && nowRealtime < suppressedCallUntilRealtimeMs) {
+            return
+        }
+        val existing = activeCall
+        val isSameOrUpgradeFromTelephony = existing != null && !existing.isSimulated && (
+            existing.id == call.id ||
+                existing.id == "telephony_call" ||
+                (existing.packageName.isNotBlank() && existing.packageName == call.packageName)
+            )
+        val merged = if (isSameOrUpgradeFromTelephony && existing != null) {
+            val isSameStatus = existing.status == call.status
+            val mergedStatus = if (existing.status == CallStatus.ACTIVE && call.status == CallStatus.OUTGOING && existing.id == call.id && call.durationSec > 0L) {
+                CallStatus.ACTIVE
+            } else {
+                call.status
+            }
+            val mergedName = if (isGenericCallName(call.callerName) && !isGenericCallName(existing.callerName)) {
+                existing.callerName
+            } else {
+                call.callerName
+            }
+            val mergedDuration = if (mergedStatus == CallStatus.ACTIVE) {
+                maxOf(if (existing.status == CallStatus.ACTIVE) existing.durationSec else 0L, call.durationSec)
+            } else {
+                0L
+            }
+            call.copy(
+                callerName = mergedName,
+                status = mergedStatus,
+                startedAtMs = if (mergedStatus == CallStatus.ACTIVE && isSameStatus) existing.startedAtMs else call.startedAtMs,
+                durationSec = mergedDuration,
+                isMicMuted = existing.isMicMuted,
+                contentIntent = call.contentIntent ?: existing.contentIntent,
+                answerIntent = if (mergedStatus == CallStatus.INCOMING) call.answerIntent ?: existing.answerIntent else null,
+                declineIntent = call.declineIntent ?: existing.declineIntent,
+                hangUpIntent = call.hangUpIntent ?: existing.hangUpIntent,
+                muteIntent = call.muteIntent ?: existing.muteIntent
+            )
+        } else {
+            call
+        }
+
+        val isNewCall = existing == null || (existing.id != merged.id && existing.id != "telephony_call")
+        if (isNewCall || merged.status == CallStatus.INCOMING) {
+            hiddenCallId = null
+        }
+        if (isNewCall) {
+            preferredOrderIds.clear()
+        }
+        val becameIncoming = existing?.status != CallStatus.INCOMING && merged.status == CallStatus.INCOMING
+        activeCall = merged
+        if (becameIncoming) {
+            isExpanded = true
+        }
+        ensureCallTicker()
+        recomputeState()
+    }
+
+    fun onCallNotificationRemoved(key: String) {
+        if (suppressedCallId == key) {
+            suppressedCallId = null
+        }
+        if (hiddenCallId == key) {
+            hiddenCallId = null
+        }
+        val existing = activeCall ?: return
+        if (!existing.isSimulated && existing.id == key) {
+            activeCall = null
+            callTickerJob?.cancel()
+            callTickerJob = null
+            if (isExpanded && _uiState.value.primaryActivity is IslandActivity.Call) {
+                isExpanded = false
+            }
+            recomputeState()
+        }
+    }
+
+    fun onTelephonyPhoneStateChanged(state: String, number: String?, isMicMuted: Boolean) {
+        if (!currentSettings.enableCalls) return
+        when (state) {
+            android.telephony.TelephonyManager.EXTRA_STATE_RINGING -> {
+                val existing = activeCall
+                if (existing != null && !existing.isSimulated && existing.id != "telephony_call") {
+                    val updatedName = if (isGenericCallName(existing.callerName) && !number.isNullOrBlank()) {
+                        number
+                    } else {
+                        existing.callerName
+                    }
+                    activeCall = existing.copy(
+                        callerName = updatedName,
+                        status = CallStatus.INCOMING,
+                        durationSec = 0L,
+                        isMicMuted = isMicMuted
+                    )
+                    hiddenCallId = null
+                    isExpanded = true
+                    ensureCallTicker()
+                    recomputeState()
+                } else {
+                    onCallStateChanged(
+                        IslandActivity.Call(
+                            id = "telephony_call",
+                            callerName = number?.takeIf { it.isNotBlank() } ?: "Incoming Call",
+                            callerSubtitle = "mobile",
+                            status = CallStatus.INCOMING,
+                            isMicMuted = isMicMuted,
+                            isSimulated = false
+                        )
+                    )
+                }
+            }
+            android.telephony.TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                val existing = activeCall
+                if (existing == null) {
+                    onCallStateChanged(
+                        IslandActivity.Call(
+                            id = "telephony_call",
+                            callerName = number?.takeIf { it.isNotBlank() } ?: "Call",
+                            callerSubtitle = "mobile",
+                            status = CallStatus.OUTGOING,
+                            startedAtMs = System.currentTimeMillis(),
+                            durationSec = 0L,
+                            isMicMuted = isMicMuted,
+                            isSimulated = false
+                        )
+                    )
+                } else if (!existing.isSimulated) {
+                    val nextStatus = when (existing.status) {
+                        CallStatus.INCOMING -> CallStatus.ACTIVE
+                        CallStatus.OUTGOING -> CallStatus.OUTGOING
+                        CallStatus.ACTIVE -> CallStatus.ACTIVE
+                    }
+                    val updatedName = if (isGenericCallName(existing.callerName) && !number.isNullOrBlank()) {
+                        number
+                    } else {
+                        existing.callerName
+                    }
+                    activeCall = existing.copy(
+                        callerName = updatedName,
+                        status = nextStatus,
+                        startedAtMs = if (nextStatus == CallStatus.ACTIVE && existing.status != CallStatus.ACTIVE) {
+                            System.currentTimeMillis()
+                        } else {
+                            existing.startedAtMs
+                        },
+                        durationSec = if (nextStatus == CallStatus.ACTIVE) existing.durationSec else 0L,
+                        isMicMuted = isMicMuted
+                    )
+                    ensureCallTicker()
+                    recomputeState()
+                }
+            }
+            android.telephony.TelephonyManager.EXTRA_STATE_IDLE -> {
+                suppressedCallId = null
+                hiddenCallId = null
+                val existing = activeCall
+                if (existing != null && !existing.isSimulated && !existing.isVoipCall) {
+                    activeCall = null
+                    callTickerJob?.cancel()
+                    callTickerJob = null
+                    if (isExpanded && _uiState.value.primaryActivity is IslandActivity.Call) {
+                        isExpanded = false
+                    }
+                    recomputeState()
+                }
+            }
+        }
+    }
+
+    private fun isGenericCallName(name: String): Boolean {
+        val lower = name.trim().lowercase()
+        return lower.isEmpty() ||
+            lower == "incoming call" ||
+            lower == "active call" ||
+            lower == "calling" ||
+            lower == "call" ||
+            lower == "телефон" ||
+            lower == "вызов" ||
+            lower == "звонок"
     }
 
     fun onTorchStateChanged(
@@ -1170,6 +1363,9 @@ class IslandStateEngine(
             activeReplyAction = null
         }
 
+        if (activityId == activeCall?.id) {
+            hiddenCallId = null
+        }
         val currentIds = _uiState.value.activeActivities
             .filter { it !is IslandActivity.SystemIndicator && it !is IslandActivity.Notification }
             .map { it.id }
@@ -1286,8 +1482,7 @@ class IslandStateEngine(
                     callTickerJob?.cancel()
                     activeCall = null
                 } else {
-                    activeCall = null
-                    callTickerJob?.cancel()
+                    hiddenCallId = call.id
                 }
             }
             activeMedia?.id == activityId -> {
@@ -1502,6 +1697,12 @@ class IslandStateEngine(
         recomputeState()
     }
 
+    fun openCall(call: IslandActivity.Call) {
+        launchActivityTarget(call.contentIntent, call.packageName)
+        isExpanded = false
+        recomputeState()
+    }
+
     fun dismissNotification() {
         val current = activeNotification ?: return
         if (!current.isSimulated) {
@@ -1571,10 +1772,17 @@ class IslandStateEngine(
 
     fun acceptCall() {
         val call = activeCall ?: return
+        if (!call.isSimulated) {
+            val answered = sendPendingIntentWithBal(call.answerIntent)
+            if (!answered) {
+                launchActivityTarget(call.contentIntent, call.packageName)
+            }
+        }
         activeCall = call.copy(
             status = CallStatus.ACTIVE,
             startedAtMs = System.currentTimeMillis(),
-            durationSec = 0L
+            durationSec = 0L,
+            answerIntent = null
         )
         isExpanded = false
         ensureCallTicker()
@@ -1587,15 +1795,39 @@ class IslandStateEngine(
         val nextMuted = !call.isMicMuted
         activeCall = call.copy(isMicMuted = nextMuted)
         if (!call.isSimulated) {
+            if (call.muteIntent != null) {
+                sendPendingIntentWithBal(call.muteIntent)
+            }
             callControlDelegate?.setMicrophoneMute(nextMuted)
         }
         recomputeState()
     }
 
     fun endOrDeclineCall() {
+        val call = activeCall
+        if (call != null && !call.isSimulated) {
+            val targetIntent = if (call.status == CallStatus.INCOMING) {
+                call.declineIntent ?: call.hangUpIntent
+            } else {
+                call.hangUpIntent ?: call.declineIntent
+            }
+            val sent = sendPendingIntentWithBal(targetIntent)
+            if (!sent) {
+                if (call.id != "telephony_call") {
+                    notificationDelegate?.dismissNotification(call.id)
+                }
+                launchActivityTarget(call.contentIntent, call.packageName)
+            }
+            if (call.id != "telephony_call") {
+                suppressedCallId = call.id
+                suppressedCallUntilRealtimeMs = SystemClock.elapsedRealtime() + 2500L
+            }
+        }
+        hiddenCallId = null
         activeCall = null
         isExpanded = false
         callTickerJob?.cancel()
+        callTickerJob = null
         recomputeState()
     }
 
@@ -1713,6 +1945,7 @@ class IslandStateEngine(
         isExpanded = false
         hiddenMediaSignature = null
         hiddenNavKey = null
+        hiddenCallId = null
         hiddenDownloadIds.clear()
         hiddenTimerIds.clear()
         hiddenStopwatchIds.clear()
@@ -2350,7 +2583,9 @@ class IslandStateEngine(
         val visibleNotifQueue = notificationQueue.filter {
             it.isSimulated || fgPkg == null || it.packageName != fgPkg
         }
-        val call = activeCall.visibleForApp { it.packageName }
+        val call = activeCall
+            ?.takeUnless { it.id == hiddenCallId }
+            .visibleForApp { it.packageName }
         val toast = activeToast
         val notif = activeNotification?.takeIf { it in visibleNotifQueue } ?: visibleNotifQueue.firstOrNull()
         val nav = activeNavigation

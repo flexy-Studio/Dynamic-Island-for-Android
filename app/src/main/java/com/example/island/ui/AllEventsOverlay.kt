@@ -394,7 +394,11 @@ private fun describeActivityForList(
         )
         is IslandActivity.Call -> Triple(
             activity.callerName,
-            if (activity.status == CallStatus.INCOMING) strings.incomingCall else strings.activeCallDuration(formatShortTimerMs(activity.durationSec * 1000L)),
+            when (activity.status) {
+                CallStatus.INCOMING -> strings.incomingCall
+                CallStatus.OUTGOING -> strings.outgoingCall
+                CallStatus.ACTIVE -> strings.activeCallDuration(formatShortTimerMs(activity.durationSec * 1000L))
+            },
             null
         )
         is IslandActivity.Timer -> Triple(

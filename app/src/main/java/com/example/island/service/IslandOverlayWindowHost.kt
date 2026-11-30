@@ -12,12 +12,15 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -112,6 +115,7 @@ class IslandOverlayWindowHost(
             override fun onOpenNavigation(nav: IslandActivity.Navigation) = engine.openNavigation(nav)
             override fun onOpenDownload(download: IslandActivity.DownloadProgress) =
                 engine.openDownload(download)
+            override fun onOpenCall(call: IslandActivity.Call) = engine.openCall(call)
             override fun onAcceptCall() = engine.acceptCall()
             override fun onEndCall() = engine.endOrDeclineCall()
             override fun onToggleCallMute() = engine.toggleCallMute()
@@ -149,8 +153,11 @@ class IslandOverlayWindowHost(
                             modifier = if (state.isAllEventsOpen) {
                                 Modifier.fillMaxSize()
                             } else {
-                                Modifier.wrapContentSize()
-                            }
+                                Modifier
+                                    .wrapContentSize(align = Alignment.TopCenter)
+                                    .padding(start = 8.dp, end = 8.dp, bottom = 10.dp)
+                            },
+                            contentAlignment = Alignment.TopCenter
                         ) {
                             if (state.isAllEventsOpen) {
                                 AllEventsFullScreenOverlay(
@@ -194,11 +201,15 @@ class IslandOverlayWindowHost(
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(viewModelStoreOwner)
             setViewTreeSavedStateRegistryOwner(savedStateRegistryOwner)
+            clipChildren = false
+            clipToPadding = false
+            composeView.clipToOutline = false
             addView(
                 composeView,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 )
             )
         }
@@ -229,24 +240,28 @@ class IslandOverlayWindowHost(
             WindowManager.LayoutParams.WRAP_CONTENT
         }
         composeChild?.let { child ->
-            val childLp = child.layoutParams
+            val childLp = child.layoutParams as FrameLayout.LayoutParams
             val desiredChildSize = if (isAllEventsOpen) {
                 FrameLayout.LayoutParams.MATCH_PARENT
             } else {
                 FrameLayout.LayoutParams.WRAP_CONTENT
             }
-            if (childLp.width != desiredChildSize || childLp.height != desiredChildSize) {
+            val desiredGravity = if (isAllEventsOpen) {
+                Gravity.FILL
+            } else {
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            }
+            if (childLp.width != desiredChildSize ||
+                childLp.height != desiredChildSize ||
+                childLp.gravity != desiredGravity
+            ) {
                 childLp.width = desiredChildSize
                 childLp.height = desiredChildSize
+                childLp.gravity = desiredGravity
                 child.layoutParams = childLp
             }
         }
-        val effectiveX = if (mode == IslandPresentationMode.EXPANDED || mode == IslandPresentationMode.TOAST) {
-            offsetXdp * 0.25f
-        } else {
-            offsetXdp
-        }
-        val newX = if (isAllEventsOpen) 0 else dpToPx(effectiveX)
+        val newX = if (isAllEventsOpen) 0 else dpToPx(offsetXdp)
         val newY = if (isAllEventsOpen) 0 else dpToPx(offsetYdp)
         val newFlags = baseFlags(
             isFocusable = needsKeyboardFocus || isAllEventsOpen,

@@ -61,6 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override fun onOpenNavigation(nav: IslandActivity.Navigation) = engine.openNavigation(nav)
         override fun onOpenDownload(download: IslandActivity.DownloadProgress) =
             engine.openDownload(download)
+        override fun onOpenCall(call: IslandActivity.Call) = engine.openCall(call)
         override fun onAcceptCall() = engine.acceptCall()
         override fun onEndCall() = engine.endOrDeclineCall()
         override fun onToggleCallMute() = engine.toggleCallMute()

@@ -36,7 +36,6 @@ import androidx.core.content.ContextCompat
 import com.example.island.engine.CallControlDelegate
 import com.example.island.engine.IslandStateEngine
 import com.example.island.engine.TorchControlDelegate
-import com.example.island.model.CallStatus
 import com.example.island.model.IndicatorType
 import com.example.island.model.IslandActivity
 import java.text.SimpleDateFormat
@@ -594,38 +593,8 @@ class SystemEventsMonitor(
         val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
         @Suppress("DEPRECATION")
         val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
-        when (state) {
-            TelephonyManager.EXTRA_STATE_RINGING -> {
-                engine.onCallStateChanged(
-                    IslandActivity.Call(
-                        callerName = number?.takeIf { it.isNotBlank() } ?: "Incoming Call",
-                        callerSubtitle = "mobile",
-                        status = CallStatus.INCOMING,
-                        isSimulated = false
-                    )
-                )
-            }
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                val existing = engine.uiState.value.primaryActivity as? IslandActivity.Call
-                val mutedNow = runCatching { audioManager?.isMicrophoneMute == true }.getOrDefault(false)
-                engine.onCallStateChanged(
-                    IslandActivity.Call(
-                        callerName = existing?.callerName ?: number ?: "Active Call",
-                        callerSubtitle = "Call",
-                        status = CallStatus.ACTIVE,
-                        startedAtMs = System.currentTimeMillis(),
-                        isMicMuted = mutedNow,
-                        isSimulated = false
-                    )
-                )
-            }
-            TelephonyManager.EXTRA_STATE_IDLE -> {
-                val existing = engine.uiState.value.primaryActivity
-                if (existing is IslandActivity.Call && !existing.isSimulated) {
-                    engine.onCallStateChanged(null)
-                }
-            }
-        }
+        val mutedNow = runCatching { audioManager?.isMicrophoneMute == true }.getOrDefault(false)
+        engine.onTelephonyPhoneStateChanged(state = state, number = number, isMicMuted = mutedNow)
     }
 
     private fun handlePowerSaveChanged() {

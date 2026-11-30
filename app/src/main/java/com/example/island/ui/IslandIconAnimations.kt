@@ -1136,9 +1136,11 @@ fun AnimatedFindMyBeaconIcon(
 @Composable
 fun AnimatedCallTiltIcon(
     eventKey: Any,
+    isWaiting: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val progress = remember(eventKey) { Animatable(0f) }
+    val waitTilt = remember(eventKey) { Animatable(0f) }
     LaunchedEffect(eventKey) {
         progress.snapTo(0f)
         delay(STRETCH_LEAD_IN_MS)
@@ -1146,6 +1148,18 @@ fun AnimatedCallTiltIcon(
             targetValue = 1f,
             animationSpec = spring(dampingRatio = 0.56f, stiffness = 400f)
         )
+    }
+    LaunchedEffect(eventKey, isWaiting) {
+        if (!isWaiting) {
+            waitTilt.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
+        } else {
+            while (true) {
+                waitTilt.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
+                waitTilt.animateTo(-1f, tween(340, easing = FastOutSlowInEasing))
+                waitTilt.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
+                delay(520L)
+            }
+        }
     }
 
     val strings = LocalAppStrings.current
@@ -1158,7 +1172,7 @@ fun AnimatedCallTiltIcon(
             .graphicsLayer {
                 val p = progress.value
                 val scale = 0.65f + 0.35f * p
-                rotationZ = -26f * (1f - p)
+                rotationZ = -26f * (1f - p) + 8f * waitTilt.value
                 scaleX = scale
                 scaleY = scale
             }

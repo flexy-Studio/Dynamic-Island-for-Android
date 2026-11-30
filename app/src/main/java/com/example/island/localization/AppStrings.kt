@@ -221,6 +221,7 @@ interface AppStrings {
     val newNotificationFallback: String
     val stackBadge: (count: Int) -> String
     val incomingCall: String
+    val outgoingCall: String
     val activeCallDuration: (time: String) -> String
     val timerRemaining: (time: String) -> String
     val stopwatchRunning: String
@@ -494,6 +495,7 @@ object RussianStrings : AppStrings {
     override val newNotificationFallback = "Новое уведомление"
     override val stackBadge: (count: Int) -> String = { count -> "Стек $count" }
     override val incomingCall = "Входящий звонок"
+    override val outgoingCall = "Вызов..."
     override val activeCallDuration: (time: String) -> String = { time -> "Разговор $time" }
     override val timerRemaining: (time: String) -> String = { time -> "Осталось $time" }
     override val stopwatchRunning = "Идёт"
@@ -757,6 +759,7 @@ object EnglishStrings : AppStrings {
     override val newNotificationFallback = "New notification"
     override val stackBadge: (count: Int) -> String = { count -> "Stack $count" }
     override val incomingCall = "Incoming call"
+    override val outgoingCall = "Calling..."
     override val activeCallDuration: (time: String) -> String = { time -> "Call $time" }
     override val timerRemaining: (time: String) -> String = { time -> "$time left" }
     override val stopwatchRunning = "Running"
