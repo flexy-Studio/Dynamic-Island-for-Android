@@ -9,6 +9,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
@@ -51,10 +52,16 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val accentColorArgb: Long
     )
 
+    private data class VerifiedMediaSession(
+        val packageName: String,
+        val lastAudibleAtRealtimeMs: Long
+    )
+
     private val appLabelCache = LruCache<String, String>(64)
     private val appVisualCache = LruCache<String, AppVisualMeta>(48)
     private val launchablePackageCache = LruCache<String, Boolean>(64)
-    private val seenPlayingSessionTokens = LinkedHashMap<MediaSession.Token, String>()
+    private val verifiedPlayingSessions = LinkedHashMap<MediaSession.Token, VerifiedMediaSession>()
+    private val pendingAudioVerifyRunnable = Runnable { refreshActiveSessions() }
     private var activeScreenRecPkg: String? = null
     private var activeVoiceMemoPkg: String? = null
     private var lastArtSignature: String? = null
@@ -162,13 +169,30 @@ class IslandNotificationListenerService : NotificationListenerService() {
             "com.samsung.android.mdx.quickboard",
             "com.samsung.android.mdx.kit",
             "com.samsung.android.smartmirroring",
-            "com.samsung.android.audiomirroring"
+            "com.samsung.android.audiomirroring",
+            "com.samsung.android.oneconnect",
+            "com.samsung.android.app.routines",
+            "com.samsung.android.app.aodservice",
+            "com.samsung.android.soundassistant",
+            "com.sec.android.app.soundalive",
+            "com.samsung.android.app.soundpicker",
+            "com.samsung.android.app.watchmanager",
+            "com.samsung.accessory",
+            "com.android.providers.media",
+            "com.android.providers.media.module",
+            "com.google.android.providers.media.module",
+            "com.google.android.apps.chromecast.app",
+            "com.google.android.as",
+            "com.google.android.tts",
+            "com.samsung.SMT"
         )
 
     private val nonMusicTitleKeywords = setOf(
-        "playing", "audio", "sound", "unknown", "unknown title", "untitled",
+        "playing", "audio", "sound", "music", "media", "soundtrack",
+        "unknown", "unknown title", "unknown artist", "<unknown>", "untitled", "no title", "none", "null",
         "voice message", "voice note", "audio message", "voice recording", "recording",
         "incoming call", "outgoing call", "active call", "voice call", "call",
+        "notification", "ringtone",
         "голосовое сообщение", "аудиосообщение", "аудио", "звук", "запись",
         "диктофон", "звонок", "вызов", "входящий вызов", "исходящий вызов", "без названия"
     )
@@ -178,6 +202,19 @@ class IslandNotificationListenerService : NotificationListenerService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             AudioManager.OnModeChangedListener {
                 refreshActiveSessions()
+            }
+        } else {
+            null
+        }
+
+    private var audioPlaybackCallbackRegistered = false
+    private val audioPlaybackCallback =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                    mainHandler.removeCallbacks(pendingAudioVerifyRunnable)
+                    mainHandler.post { refreshActiveSessions() }
+                }
             }
         } else {
             null
@@ -302,9 +339,16 @@ class IslandNotificationListenerService : NotificationListenerService() {
             } catch (_: Throwable) {
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioPlaybackCallback != null) {
+            try {
+                audioManager?.registerAudioPlaybackCallback(audioPlaybackCallback, mainHandler)
+                audioPlaybackCallbackRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
         try {
             val component = ComponentName(this, IslandNotificationListenerService::class.java)
-            mediaSessionManager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component)
+            mediaSessionManager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component, mainHandler)
             refreshActiveSessions()
         } catch (_: SecurityException) {
         }
@@ -346,6 +390,17 @@ class IslandNotificationListenerService : NotificationListenerService() {
             }
             audioModeListenerRegistered = false
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            audioPlaybackCallbackRegistered &&
+            audioPlaybackCallback != null
+        ) {
+            try {
+                audioManager?.unregisterAudioPlaybackCallback(audioPlaybackCallback)
+            } catch (_: Throwable) {
+            }
+            audioPlaybackCallbackRegistered = false
+        }
+        mainHandler.removeCallbacks(pendingAudioVerifyRunnable)
         try {
             mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         } catch (_: Throwable) {
@@ -353,7 +408,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
         appLabelCache.evictAll()
         appVisualCache.evictAll()
         launchablePackageCache.evictAll()
-        seenPlayingSessionTokens.clear()
+        verifiedPlayingSessions.clear()
         activeScreenRecPkg = null
         activeVoiceMemoPkg = null
         activeNavCandidates.clear()
@@ -734,9 +789,15 @@ class IslandNotificationListenerService : NotificationListenerService() {
         val removedPkg = sbn.packageName
         if (removedPkg == activeScreenRecPkg) activeScreenRecPkg = null
         if (removedPkg == activeVoiceMemoPkg) activeVoiceMemoPkg = null
-        val (_, activeMediaPkgs) = getActiveMediaNotificationInfo()
+        val (activeMediaTokens, activeMediaPkgs) = getActiveMediaNotificationInfo()
         if (removedPkg !in activeMediaPkgs) {
-            seenPlayingSessionTokens.entries.removeAll { it.value == removedPkg }
+            verifiedPlayingSessions.entries.removeAll { it.value.packageName == removedPkg }
+        } else {
+            verifiedPlayingSessions.entries.removeAll { (token, meta) ->
+                meta.packageName == removedPkg &&
+                    token !in activeMediaTokens &&
+                    activeController?.sessionToken != token
+            }
         }
         if ((activeController != null && removedPkg == activeController?.packageName) ||
             sbn.notification?.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
@@ -1419,6 +1480,14 @@ class IslandNotificationListenerService : NotificationListenerService() {
             lower.contains("bixby") ||
             lower.contains("gearhead") ||
             lower.contains("wearable") ||
+            lower.contains("soundalive") ||
+            lower.contains("soundpicker") ||
+            lower.contains("soundassistant") ||
+            lower.contains("oneconnect") ||
+            lower.contains("watchmanager") ||
+            lower.contains("accessory") ||
+            lower.contains("aodservice") ||
+            lower.contains("providers.media") ||
             lower == "com.android.bluetooth" ||
             lower == "com.google.android.gms"
     }
@@ -1430,6 +1499,27 @@ class IslandNotificationListenerService : NotificationListenerService() {
         }.getOrDefault(false)
         launchablePackageCache.put(pkg, hasLauncher)
         return hasLauncher
+    }
+
+    private fun scheduleDelayedAudioVerification() {
+        mainHandler.removeCallbacks(pendingAudioVerifyRunnable)
+        mainHandler.postDelayed(pendingAudioVerifyRunnable, 450L)
+    }
+
+    private fun isRealMediaAudioPlaying(): Boolean {
+        val am = audioManager ?: return false
+        if (runCatching { am.isMusicActive }.getOrDefault(false)) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val configs = runCatching { am.activePlaybackConfigurations }.getOrNull().orEmpty()
+            val hasMediaUsage = configs.any { cfg ->
+                val usage = cfg.audioAttributes?.usage ?: AudioAttributes.USAGE_UNKNOWN
+                usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME
+            }
+            if (hasMediaUsage) return true
+        }
+        return false
     }
 
     private fun getActiveMediaNotificationInfo(): Pair<Set<MediaSession.Token>, Set<String>> {
@@ -1469,21 +1559,19 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
     private fun isEligibleMusicController(
         controller: MediaController,
-        activeTokens: Set<MediaSession.Token>,
-        activePkgs: Set<String>
+        activeTokens: Set<MediaSession.Token>
     ): Boolean {
         val stateCode = controller.playbackState?.state ?: PlaybackState.STATE_NONE
-        if (stateCode == PlaybackState.STATE_NONE ||
-            stateCode == PlaybackState.STATE_STOPPED ||
-            stateCode == PlaybackState.STATE_ERROR ||
-            stateCode == PlaybackState.STATE_CONNECTING
+        if (stateCode != PlaybackState.STATE_PLAYING &&
+            stateCode != PlaybackState.STATE_BUFFERING &&
+            stateCode != PlaybackState.STATE_PAUSED
         ) {
-            seenPlayingSessionTokens.remove(controller.sessionToken)
+            verifiedPlayingSessions.remove(controller.sessionToken)
             return false
         }
 
         val pkg = controller.packageName
-        if (isNonMusicPackage(pkg)) return false
+        if (pkg.isBlank() || pkg == packageName || isNonMusicPackage(pkg)) return false
 
         // Reject remote Cast / SmartThings / network-discovered sessions (e.g., TVs on Wi-Fi)
         val playbackInfo = controller.playbackInfo
@@ -1491,27 +1579,9 @@ class IslandNotificationListenerService : NotificationListenerService() {
             return false
         }
 
-        // Reject phantom sessions that cannot open any app or activity
-        if (controller.sessionActivity == null && !hasLaunchableActivity(pkg)) {
+        // Reject phantom/background sessions that have no launchable user-facing app
+        if (!hasLaunchableActivity(pkg)) {
             return false
-        }
-
-        val hasActiveMediaNotif = controller.sessionToken in activeTokens || pkg in activePkgs
-        if (stateCode == PlaybackState.STATE_PLAYING) {
-            seenPlayingSessionTokens[controller.sessionToken] = pkg
-        } else if (stateCode == PlaybackState.STATE_PAUSED) {
-            val wasRecentlyPlaying = controller.sessionToken in seenPlayingSessionTokens
-            if (!hasActiveMediaNotif && !wasRecentlyPlaying) {
-                return false
-            }
-        } else if (stateCode == PlaybackState.STATE_BUFFERING) {
-            val isMusicAudioActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
-            if (!hasActiveMediaNotif &&
-                controller.sessionToken !in seenPlayingSessionTokens &&
-                !isMusicAudioActive
-            ) {
-                return false
-            }
         }
 
         val usage = playbackInfo?.audioAttributes?.usage
@@ -1528,6 +1598,50 @@ class IslandNotificationListenerService : NotificationListenerService() {
             usage == AudioAttributes.USAGE_ASSISTANT
         ) {
             return false
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val hasExactMediaNotif = controller.sessionToken in activeTokens
+        val existingVerified = verifiedPlayingSessions[controller.sessionToken]
+        val audioPlayingNow = isRealMediaAudioPlaying()
+
+        when (stateCode) {
+            PlaybackState.STATE_PLAYING -> {
+                val recentlyAudible = existingVerified != null &&
+                    (now - existingVerified.lastAudibleAtRealtimeMs) <= 3_000L
+                if (audioPlayingNow) {
+                    verifiedPlayingSessions[controller.sessionToken] = VerifiedMediaSession(pkg, now)
+                } else if (!recentlyAudible) {
+                    scheduleDelayedAudioVerification()
+                    return false
+                }
+            }
+            PlaybackState.STATE_BUFFERING -> {
+                val recentlyAudible = existingVerified != null &&
+                    (now - existingVerified.lastAudibleAtRealtimeMs) <= 8_000L
+                if (!audioPlayingNow && !recentlyAudible) {
+                    if (hasExactMediaNotif) {
+                        scheduleDelayedAudioVerification()
+                    }
+                    return false
+                }
+            }
+            PlaybackState.STATE_PAUSED -> {
+                // Never show dormant/resumption PAUSED sessions that were never heard playing real audio
+                if (existingVerified == null) {
+                    return false
+                }
+                val pausedAgeMs = now - existingVerified.lastAudibleAtRealtimeMs
+                val recentlyPlaying = pausedAgeMs <= 20_000L
+                if (!hasExactMediaNotif && !recentlyPlaying) {
+                    verifiedPlayingSessions.remove(controller.sessionToken)
+                    return false
+                }
+                if (pausedAgeMs > 10 * 60_000L) {
+                    verifiedPlayingSessions.remove(controller.sessionToken)
+                    return false
+                }
+            }
         }
 
         val metadata = controller.metadata ?: return false
@@ -1566,7 +1680,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
             if (rawArtist.isBlank() && rawAlbum.isBlank() && !hasArt) return false
         }
 
-        // Ignore generic app-name or short non-music sound effects without track metadata
+        // Ignore generic app-name or short/unattributed sound effects without track metadata
         val appLabel = resolveAppLabel(pkg)
         if (rawTitle.equals(appLabel, ignoreCase = true) && rawArtist.isBlank() && duration <= 0L) {
             return false
@@ -1579,11 +1693,11 @@ class IslandNotificationListenerService : NotificationListenerService() {
     }
 
     private fun updateControllers(controllers: List<MediaController>) {
-        val (activeTokens, activePkgs) = getActiveMediaNotificationInfo()
+        val (activeTokens, _) = getActiveMediaNotificationInfo()
         val activeTokenSet = controllers.mapTo(HashSet()) { it.sessionToken }
-        seenPlayingSessionTokens.keys.retainAll(activeTokenSet)
+        verifiedPlayingSessions.keys.retainAll(activeTokenSet)
 
-        val eligible = controllers.filter { isEligibleMusicController(it, activeTokens, activePkgs) }
+        val eligible = controllers.filter { isEligibleMusicController(it, activeTokens) }
         val chosen = eligible.firstOrNull {
             val state = it.playbackState?.state
             state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
@@ -1594,9 +1708,9 @@ class IslandNotificationListenerService : NotificationListenerService() {
         if (chosen?.sessionToken != activeController?.sessionToken) {
             detachActiveController()
             activeController = chosen
-            activeController?.registerCallback(controllerCallback)
+            activeController?.registerCallback(controllerCallback, mainHandler)
         }
-        pushMediaState(activeTokens, activePkgs)
+        pushMediaState(activeTokens)
     }
 
     private fun detachActiveController() {
@@ -1608,17 +1722,12 @@ class IslandNotificationListenerService : NotificationListenerService() {
     }
 
     private fun pushMediaState(
-        preloadedTokens: Set<MediaSession.Token>? = null,
-        preloadedPkgs: Set<String>? = null
+        preloadedTokens: Set<MediaSession.Token>? = null
     ) {
         val stateEngine = engine ?: (applicationContext as? DynamicIslandApp)?.islandStateEngine ?: return
         val controller = activeController
-        val (activeTokens, activePkgs) = if (preloadedTokens != null && preloadedPkgs != null) {
-            preloadedTokens to preloadedPkgs
-        } else {
-            getActiveMediaNotificationInfo()
-        }
-        if (controller == null || !isEligibleMusicController(controller, activeTokens, activePkgs)) {
+        val activeTokens = preloadedTokens ?: getActiveMediaNotificationInfo().first
+        if (controller == null || !isEligibleMusicController(controller, activeTokens)) {
             if (controller != null) {
                 detachActiveController()
             }

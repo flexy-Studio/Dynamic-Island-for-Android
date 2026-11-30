@@ -75,6 +75,7 @@ class IslandStateEngine(
     private var activeToast: IslandActivity.SystemIndicator? = null
     private val notificationQueue = mutableListOf<IslandActivity.Notification>()
     private var currentNotificationIndex = 0
+    private var notificationCycleDirection = 1
     private val activeNotification: IslandActivity.Notification?
         get() = notificationQueue.getOrNull(currentNotificationIndex)
     private var activeNavigation: IslandActivity.Navigation? = null
@@ -429,10 +430,15 @@ class IslandStateEngine(
 
     fun onMediaUpdated(media: IslandActivity.Media?) {
         if (!currentSettings.enableMediaPlayer && media != null && !media.isSimulated) return
+        val wasPlaying = activeMedia?.isPlaying == true
         if (media != null) {
             val sig = "${media.trackTitle}|${media.artist}"
-            if (hiddenMediaSignature != null && hiddenMediaSignature != sig) {
-                hiddenMediaSignature = null
+            if (hiddenMediaSignature != null) {
+                when {
+                    !wasPlaying && media.isPlaying -> hiddenMediaSignature = null
+                    hiddenMediaSignature != sig && media.isPlaying -> hiddenMediaSignature = null
+                    hiddenMediaSignature != sig && !media.isPlaying -> hiddenMediaSignature = sig
+                }
             }
         } else {
             hiddenMediaSignature = null
@@ -465,6 +471,7 @@ class IslandStateEngine(
         if (incomingIsPriority) {
             notificationQueue.add(0, notification)
             currentNotificationIndex = 0
+            notificationCycleDirection = 1
             activeReplyAction = null
             scheduleNotificationAutoHide(notification.id)
         } else {
@@ -474,6 +481,7 @@ class IslandStateEngine(
             notificationQueue.add(insertIdx, notification)
             if (!focusedIsPriority) {
                 currentNotificationIndex = insertIdx
+                notificationCycleDirection = 1
                 activeReplyAction = null
                 scheduleNotificationAutoHide(notification.id)
             }
@@ -484,6 +492,7 @@ class IslandStateEngine(
     fun nextNotificationInStack() {
         if (notificationQueue.size <= 1) return
         currentNotificationIndex = (currentNotificationIndex + 1) % notificationQueue.size
+        notificationCycleDirection = 1
         activeReplyAction = null
         activeNotification?.let {
             if (isExpanded) scheduleAutoCollapse() else scheduleNotificationAutoHide(it.id)
@@ -494,6 +503,7 @@ class IslandStateEngine(
     fun previousNotificationInStack() {
         if (notificationQueue.size <= 1) return
         currentNotificationIndex = (currentNotificationIndex - 1 + notificationQueue.size) % notificationQueue.size
+        notificationCycleDirection = -1
         activeReplyAction = null
         activeNotification?.let {
             if (isExpanded) scheduleAutoCollapse() else scheduleNotificationAutoHide(it.id)
@@ -1461,7 +1471,9 @@ class IslandStateEngine(
     }
 
     private fun launchActivityTarget(contentIntent: PendingIntent?, packageName: String?): Boolean {
-        if (sendPendingIntentWithBal(contentIntent)) return true
+        val isActivityPendingIntent = contentIntent != null &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || contentIntent.isActivity)
+        if (isActivityPendingIntent && sendPendingIntentWithBal(contentIntent)) return true
         return launchPackage(packageName)
     }
 
@@ -2320,6 +2332,7 @@ class IslandStateEngine(
                     isAllEventsOpen = false,
                     notificationQueue = emptyList(),
                     currentNotificationIndex = 0,
+                    notificationCycleDirection = 1,
                     isCurrentNotificationPriority = false,
                     observedAppPackages = observedPackagesSnapshot
                 )
@@ -2490,6 +2503,7 @@ class IslandStateEngine(
                 isAllEventsOpen = isAllEventsOpen,
                 notificationQueue = visibleNotifQueue,
                 currentNotificationIndex = resolvedNotifIndex,
+                notificationCycleDirection = notificationCycleDirection,
                 isCurrentNotificationPriority = notif?.let { n -> isPackagePriority(n.packageName) } == true,
                 observedAppPackages = observedPackagesSnapshot
             )

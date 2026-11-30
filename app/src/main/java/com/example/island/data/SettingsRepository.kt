@@ -32,6 +32,7 @@ class SettingsRepository(private val context: Context) {
         val PILL_WIDTH = floatPreferencesKey("pill_width_dp")
         val PILL_HEIGHT = floatPreferencesKey("pill_height_dp")
         val CORNER_RADIUS = floatPreferencesKey("corner_radius_dp")
+        val ISLAND_OPACITY = floatPreferencesKey("island_opacity")
         val HIDE_WHEN_IDLE = booleanPreferencesKey("hide_when_idle")
         val HIDE_IN_LANDSCAPE = booleanPreferencesKey("hide_in_landscape")
         val HIDE_IN_FULLSCREEN_APPS = booleanPreferencesKey("hide_in_fullscreen_apps")
@@ -74,7 +75,8 @@ class SettingsRepository(private val context: Context) {
             offsetYdp = prefs[Keys.OFFSET_Y] ?: 6f,
             pillWidthDp = prefs[Keys.PILL_WIDTH] ?: 124f,
             pillHeightDp = prefs[Keys.PILL_HEIGHT] ?: 36f,
-            cornerRadiusDp = prefs[Keys.CORNER_RADIUS] ?: 22f,
+            cornerRadiusDp = (prefs[Keys.CORNER_RADIUS] ?: 22f).coerceIn(8f, 32f),
+            islandOpacity = (prefs[Keys.ISLAND_OPACITY] ?: 1.0f).coerceIn(0.45f, 1.0f),
             hideWhenIdle = prefs[Keys.HIDE_WHEN_IDLE] ?: false,
             hideInLandscape = prefs[Keys.HIDE_IN_LANDSCAPE] ?: true,
             hideInFullscreenApps = prefs[Keys.HIDE_IN_FULLSCREEN_APPS] ?: true,
@@ -114,7 +116,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.OFFSET_Y] = next.offsetYdp
             prefs[Keys.PILL_WIDTH] = next.pillWidthDp
             prefs[Keys.PILL_HEIGHT] = next.pillHeightDp
-            prefs[Keys.CORNER_RADIUS] = next.cornerRadiusDp
+            prefs[Keys.CORNER_RADIUS] = next.cornerRadiusDp.coerceIn(8f, 32f)
+            prefs[Keys.ISLAND_OPACITY] = next.islandOpacity.coerceIn(0.45f, 1.0f)
             prefs[Keys.HIDE_WHEN_IDLE] = next.hideWhenIdle
             prefs[Keys.HIDE_IN_LANDSCAPE] = next.hideInLandscape
             prefs[Keys.HIDE_IN_FULLSCREEN_APPS] = next.hideInFullscreenApps

@@ -337,6 +337,26 @@ enum class IslandEventWidthKey(
     }
 }
 
+enum class IslandBezelStyle(
+    val id: String,
+    val cornerRadiusDp: Float,
+    val opacity: Float
+) {
+    PILL("pill", 22f, 1.0f),
+    SOFT_CAPSULE("soft_capsule", 18f, 0.94f),
+    SQUIRCLE("squircle", 12f, 0.88f),
+    SMOKED_GLASS("smoked_glass", 20f, 0.72f);
+
+    companion object {
+        fun matchingOrNull(cornerRadiusDp: Float, opacity: Float): IslandBezelStyle? {
+            return entries.firstOrNull {
+                kotlin.math.abs(it.cornerRadiusDp - cornerRadiusDp) < 0.6f &&
+                    kotlin.math.abs(it.opacity - opacity) < 0.025f
+            }
+        }
+    }
+}
+
 data class IslandSettings(
     val isEnabled: Boolean = false,
     val appLanguage: AppLanguage = AppLanguage.RU,
@@ -346,6 +366,7 @@ data class IslandSettings(
     val pillWidthDp: Float = 124f,
     val pillHeightDp: Float = 36f,
     val cornerRadiusDp: Float = 22f,
+    val islandOpacity: Float = 1.0f,
     val hideWhenIdle: Boolean = false,
     val hideInLandscape: Boolean = true,
     val hideInFullscreenApps: Boolean = true,
@@ -378,6 +399,10 @@ data class IslandSettings(
         val clamped = widthDp.coerceIn(key.minWidthDp, key.maxWidthDp)
         return copy(eventWidthsDp = eventWidthsDp + (key to clamped))
     }
+
+    fun effectiveCornerRadiusDp(): Float = cornerRadiusDp.coerceIn(8f, 32f)
+
+    fun effectiveOpacity(): Float = islandOpacity.coerceIn(0.45f, 1.0f)
 }
 
 enum class IslandPresentationMode {
@@ -624,6 +649,7 @@ data class IslandUiState(
     val isAllEventsOpen: Boolean = false,
     val notificationQueue: List<IslandActivity.Notification> = emptyList(),
     val currentNotificationIndex: Int = 0,
+    val notificationCycleDirection: Int = 1,
     val isCurrentNotificationPriority: Boolean = false,
     val observedAppPackages: Set<String> = emptySet()
 )

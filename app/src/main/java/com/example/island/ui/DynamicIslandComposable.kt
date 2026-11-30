@@ -16,9 +16,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,18 +113,19 @@ import androidx.compose.ui.Alignment
 import com.example.island.localization.EnglishStrings
 import com.example.island.localization.LocalAppStrings
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -241,13 +244,19 @@ fun DynamicIslandView(
     var renderedSecondary by remember { mutableStateOf(targetSecondary) }
     var renderedReplyAction by remember { mutableStateOf(targetReplyAction) }
 
-    // Keep live ticks (timer, media scrubber, recording seconds) flowing when IDs match
-    val liveMorphPrimary = if (morphMode == targetMode && morphPrimary?.id == targetPrimary?.id) {
+    // Keep live ticks (timer, media scrubber, recording seconds) and notification stack cards flowing when IDs match or stack cycles
+    val isSameMorphNotifStack = morphMode == targetMode &&
+        morphPrimary is IslandActivity.Notification &&
+        targetPrimary is IslandActivity.Notification
+    val isSameRenderedNotifStack = renderedMode == targetMode &&
+        renderedPrimary is IslandActivity.Notification &&
+        targetPrimary is IslandActivity.Notification
+    val liveMorphPrimary = if (morphMode == targetMode && (morphPrimary?.id == targetPrimary?.id || isSameMorphNotifStack)) {
         targetPrimary
     } else {
         morphPrimary
     }
-    val liveRenderedPrimary = if (renderedMode == targetMode && renderedPrimary?.id == targetPrimary?.id) {
+    val liveRenderedPrimary = if (renderedMode == targetMode && (renderedPrimary?.id == targetPrimary?.id || isSameRenderedNotifStack)) {
         targetPrimary
     } else {
         renderedPrimary
@@ -260,10 +269,10 @@ fun DynamicIslandView(
     val liveRenderedReplyAction = if (renderedMode == targetMode) targetReplyAction else renderedReplyAction
 
     val springiness = settings.islandSpringiness.coerceIn(0f, 1f)
-    val expandDamping = (0.88f - springiness * 0.42f).coerceIn(0.42f, 0.90f)
-    val collapseDamping = (0.90f - springiness * 0.38f).coerceIn(0.48f, 0.92f)
-    val expandStiffness = 320f + springiness * 120f
-    val collapseStiffness = 340f + springiness * 100f
+    val expandDamping = (0.76f - springiness * 0.22f).coerceIn(0.48f, 0.80f)
+    val collapseDamping = (0.82f - springiness * 0.20f).coerceIn(0.56f, 0.86f)
+    val expandStiffness = 440f + springiness * 150f
+    val collapseStiffness = 490f + springiness * 150f
 
     val (targetWidth, targetHeight, targetCorner) = resolveIslandDimensions(
         mode = morphMode,
@@ -306,8 +315,8 @@ fun DynamicIslandView(
     var hapticCrossedThreshold by remember { mutableStateOf(false) }
     var isDismissedOffscreen by remember { mutableStateOf(false) }
 
-    val emergeEasing = remember { CubicBezierEasing(0.24f, 0.0f, 0.16f, 1.0f) }
-    val floatOffsetStartPx = with(density) { 4.dp.toPx() }
+    val emergeEasing = remember { CubicBezierEasing(0.18f, 0.90f, 0.25f, 1.0f) }
+    val floatOffsetStartPx = with(density) { 3.dp.toPx() }
     val boundsReporter = LocalIslandBoundsReporter.current
 
     DisposableEffect(boundsReporter) {
@@ -337,10 +346,24 @@ fun DynamicIslandView(
         )
     }
 
-    // Smooth symmetric choreography without jarring delays on expand/collapse or split swap
+    LaunchedEffect(targetPrimary?.id, targetMode, targetReplyAction) {
+        if (renderedMode == targetMode &&
+            renderedPrimary is IslandActivity.Notification &&
+            targetPrimary is IslandActivity.Notification
+        ) {
+            morphPrimary = targetPrimary
+            renderedPrimary = targetPrimary
+            morphReplyAction = targetReplyAction
+            renderedReplyAction = targetReplyAction
+        }
+    }
+
+    // Synchronized iOS liquid choreography: capsule morph, elastic scale impulse, and inner optical blur start together on frame 0
     LaunchedEffect(eventTransitionKey) {
-        val wasActiveEvent = renderedMode != IslandPresentationMode.IDLE &&
-            renderedMode != IslandPresentationMode.HIDDEN
+        val prevMode = renderedMode
+        val prevPrimaryId = renderedPrimary?.id
+        val wasActiveEvent = prevMode != IslandPresentationMode.IDLE &&
+            prevMode != IslandPresentationMode.HIDDEN
         val isTargetActiveEvent = targetMode != IslandPresentationMode.IDLE &&
             targetMode != IslandPresentationMode.HIDDEN
 
@@ -352,10 +375,10 @@ fun DynamicIslandView(
         isDismissedOffscreen = false
         hapticCrossedThreshold = false
 
-        val bounceDamping = (0.86f - springiness * 0.42f).coerceIn(0.42f, 0.88f)
-        val bounceStiffness = 280f + springiness * 100f
-        val openInitialScale = 1f - (0.02f + springiness * 0.055f)
-        val closeBounceScale = 1f - (0.015f + springiness * 0.04f)
+        val bounceDamping = (0.74f - springiness * 0.20f).coerceIn(0.48f, 0.78f)
+        val bounceStiffness = 480f + springiness * 130f
+        val openInitialScale = 1f - (0.06f + springiness * 0.08f)
+        val closeBounceScale = 1f - (0.03f + springiness * 0.04f)
 
         when {
             justSwipedAway -> {
@@ -372,43 +395,40 @@ fun DynamicIslandView(
                 contentRevealScale.snapTo(1f)
                 contentRevealOffsetPx.snapTo(0f)
                 contentBlurDp.snapTo(0f)
+                if (targetMode == IslandPresentationMode.IDLE) {
+                    openScaleBounce.snapTo(closeBounceScale)
+                    openScaleBounce.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = bounceDamping, stiffness = bounceStiffness + 60f)
+                    )
+                } else {
+                    openScaleBounce.snapTo(1f)
+                }
             }
 
             !isTargetActiveEvent && wasActiveEvent -> {
+                // Start shrinking capsule immediately on frame 0 while inner content dissolves cleanly
+                morphMode = targetMode
+                morphPrimary = targetPrimary
+                morphReplyAction = targetReplyAction
                 coroutineScope {
                     launch {
                         contentRevealAlpha.animateTo(
                             targetValue = 0f,
-                            animationSpec = tween(durationMillis = 160, easing = emergeEasing)
+                            animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
                         )
                     }
                     launch {
                         contentRevealScale.animateTo(
-                            targetValue = 0.90f,
-                            animationSpec = tween(durationMillis = 160, easing = emergeEasing)
+                            targetValue = 0.82f,
+                            animationSpec = tween(durationMillis = 115, easing = FastOutSlowInEasing)
                         )
                     }
                     launch {
                         contentBlurDp.animateTo(
-                            targetValue = 7f,
-                            animationSpec = tween(durationMillis = 150, easing = emergeEasing)
+                            targetValue = 2.6f,
+                            animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing)
                         )
-                    }
-                    launch {
-                        delay(90L)
-                        morphMode = targetMode
-                        morphPrimary = targetPrimary
-                        morphReplyAction = targetReplyAction
-                        if (targetMode == IslandPresentationMode.IDLE) {
-                            openScaleBounce.snapTo(closeBounceScale)
-                            openScaleBounce.animateTo(
-                                targetValue = 1f,
-                                animationSpec = spring(
-                                    dampingRatio = bounceDamping,
-                                    stiffness = bounceStiffness + 40f
-                                )
-                            )
-                        }
                     }
                 }
                 renderedMode = targetMode
@@ -419,13 +439,25 @@ fun DynamicIslandView(
                 contentRevealScale.snapTo(1f)
                 contentRevealOffsetPx.snapTo(0f)
                 contentBlurDp.snapTo(0f)
+                if (targetMode == IslandPresentationMode.IDLE) {
+                    openScaleBounce.snapTo(closeBounceScale)
+                    openScaleBounce.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = bounceDamping,
+                            stiffness = bounceStiffness + 60f
+                        )
+                    )
+                }
             }
 
             isTargetActiveEvent -> {
-                val isExpandCollapseOrSplitSwap = wasActiveEvent && (
-                    (renderedMode == IslandPresentationMode.EXPANDED || targetMode == IslandPresentationMode.EXPANDED) ||
-                        (renderedMode == IslandPresentationMode.SPLIT && targetMode == IslandPresentationMode.SPLIT)
-                    )
+                val isAlreadyVisibleTransition = wasActiveEvent
+                val isExpandingToCard = targetMode == IslandPresentationMode.EXPANDED &&
+                    prevMode != IslandPresentationMode.EXPANDED
+                val isCollapsingFromCard = prevMode == IslandPresentationMode.EXPANDED &&
+                    targetMode != IslandPresentationMode.EXPANDED
+                val isActivitySwitch = prevPrimaryId != targetPrimary?.id
 
                 morphMode = targetMode
                 morphPrimary = targetPrimary
@@ -435,35 +467,52 @@ fun DynamicIslandView(
                 renderedSecondary = targetSecondary
                 renderedReplyAction = targetReplyAction
 
-                if (isExpandCollapseOrSplitSwap) {
-                    contentRevealAlpha.snapTo(0.35f)
-                    contentRevealScale.snapTo(0.95f)
+                if (isAlreadyVisibleTransition) {
+                    contentRevealAlpha.snapTo(1f)
+                    contentRevealScale.snapTo(1f)
                     contentRevealOffsetPx.snapTo(0f)
-                    contentBlurDp.snapTo(3.5f)
+                    contentBlurDp.snapTo(if (isActivitySwitch || isExpandingToCard || isCollapsingFromCard) 2.2f else 1.5f)
                     coroutineScope {
-                        launch {
-                            contentRevealAlpha.animateTo(1f, tween(durationMillis = 190, easing = emergeEasing))
+                        if (isExpandingToCard) {
+                            openScaleBounce.snapTo(0.955f)
+                            launch {
+                                openScaleBounce.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(dampingRatio = bounceDamping, stiffness = bounceStiffness)
+                                )
+                            }
+                        } else if (isCollapsingFromCard) {
+                            openScaleBounce.snapTo(1.032f)
+                            launch {
+                                openScaleBounce.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(dampingRatio = bounceDamping, stiffness = bounceStiffness + 40f)
+                                )
+                            }
+                        } else if (isActivitySwitch) {
+                            openScaleBounce.snapTo(0.95f)
+                            launch {
+                                openScaleBounce.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(dampingRatio = bounceDamping, stiffness = bounceStiffness)
+                                )
+                            }
                         }
                         launch {
-                            contentRevealScale.animateTo(1f, tween(durationMillis = 200, easing = emergeEasing))
-                        }
-                        launch {
-                            contentBlurDp.animateTo(0f, tween(durationMillis = 170, easing = emergeEasing))
+                            contentBlurDp.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing)
+                            )
                         }
                     }
                 } else {
                     contentRevealAlpha.snapTo(0f)
-                    contentRevealScale.snapTo(0.90f)
+                    contentRevealScale.snapTo(0.84f)
                     contentRevealOffsetPx.snapTo(floatOffsetStartPx)
-                    contentBlurDp.snapTo(7f)
+                    contentBlurDp.snapTo(2.5f)
+                    openScaleBounce.snapTo(openInitialScale)
 
-                    val shouldBounceScale = targetMode == IslandPresentationMode.TOAST &&
-                        targetPrimary is IslandActivity.Notification &&
-                        settings.notificationShowFullContent ||
-                        springiness > 0.15f
-
-                    if (shouldBounceScale) {
-                        openScaleBounce.snapTo(openInitialScale)
+                    coroutineScope {
                         launch {
                             openScaleBounce.animateTo(
                                 targetValue = 1f,
@@ -473,34 +522,28 @@ fun DynamicIslandView(
                                 )
                             )
                         }
-                    } else {
-                        openScaleBounce.snapTo(1f)
-                    }
-
-                    delay(35L)
-                    coroutineScope {
                         launch {
                             contentRevealAlpha.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 230, easing = emergeEasing)
+                                animationSpec = tween(durationMillis = 155, easing = emergeEasing)
                             )
                         }
                         launch {
                             contentRevealScale.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 240, easing = emergeEasing)
+                                animationSpec = tween(durationMillis = 175, easing = emergeEasing)
                             )
                         }
                         launch {
                             contentRevealOffsetPx.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(durationMillis = 230, easing = emergeEasing)
+                                animationSpec = tween(durationMillis = 165, easing = emergeEasing)
                             )
                         }
                         launch {
                             contentBlurDp.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(durationMillis = 200, easing = emergeEasing)
+                                animationSpec = tween(durationMillis = 135, easing = FastOutSlowInEasing)
                             )
                         }
                     }
@@ -525,73 +568,187 @@ fun DynamicIslandView(
     }
 
     val dismissThresholdPx = with(density) { 78.dp.toPx() }
+    val cycleThresholdPx = with(density) { 42.dp.toPx() }
     val collapseThresholdPx = with(density) { 42.dp.toPx() }
+    val directionSlopPx = with(density) { 6.dp.toPx() }
+    val maxCyclePullPx = with(density) { 32.dp.toPx() }
 
-    val dragAlpha = 0f // computed in graphicsLayer
     val morphDeltaDp = abs(animatedWidth.value - targetWidth.value) + abs(animatedHeight.value - targetHeight.value)
-    val motionBlurDp = (morphDeltaDp * 0.06f).coerceIn(0f, 9f)
-    val effectiveContentBlurDp = maxOf(contentBlurDp.value, motionBlurDp)
-    val outerMotionBlurDp = if (morphDeltaDp > 4f) (motionBlurDp * 0.22f).coerceIn(0f, 1.35f) else 0f
+    val morphBlurRaw = if (morphDeltaDp > 14f) (morphDeltaDp * 0.015f).coerceIn(0f, 2.4f) else 0f
+    val rawContentBlur = maxOf(contentBlurDp.value, morphBlurRaw).coerceIn(0f, 3.0f)
+    val effectiveContentBlurDp = (rawContentBlur * 2f).roundToInt() / 2f
 
-    val visibilityDamping = (0.85f - springiness * 0.40f).coerceIn(0.45f, 0.88f)
+    val visibilityDamping = (0.76f - springiness * 0.22f).coerceIn(0.48f, 0.80f)
+    val isSplitTarget = morphMode == IslandPresentationMode.SPLIT && liveRenderedSecondary != null
+    var activeSplitBubble by remember { mutableStateOf(if (isSplitTarget) liveRenderedSecondary else null) }
+    var prevSplitPrimaryId by remember { mutableStateOf(if (isSplitTarget) liveMorphPrimary?.id else null) }
+    var prevSplitSecondaryId by remember { mutableStateOf(if (isSplitTarget) liveRenderedSecondary?.id else null) }
+    val splitSeparation = remember { Animatable(if (isSplitTarget) 1f else 0f) }
+    val bridgePath = remember { Path() }
+
+    LaunchedEffect(isSplitTarget, liveMorphPrimary?.id, liveRenderedSecondary?.id) {
+        val curPrimaryId = liveMorphPrimary?.id
+        val curSecondary = liveRenderedSecondary
+        val curSecondaryId = curSecondary?.id
+        val wasSplit = activeSplitBubble != null
+        val isSwap = wasSplit && isSplitTarget &&
+            prevSplitPrimaryId != null && prevSplitSecondaryId != null &&
+            prevSplitPrimaryId == curSecondaryId && prevSplitSecondaryId == curPrimaryId
+
+        when {
+            isSwap && curSecondary != null -> {
+                activeSplitBubble = curSecondary
+                prevSplitPrimaryId = curPrimaryId
+                prevSplitSecondaryId = curSecondaryId
+                splitSeparation.animateTo(
+                    targetValue = 0.14f,
+                    animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
+                )
+                splitSeparation.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = (0.72f - springiness * 0.20f).coerceIn(0.46f, 0.78f),
+                        stiffness = 480f + springiness * 120f
+                    )
+                )
+            }
+            isSplitTarget && curSecondary != null -> {
+                activeSplitBubble = curSecondary
+                prevSplitPrimaryId = curPrimaryId
+                prevSplitSecondaryId = curSecondaryId
+                if (splitSeparation.value < 0.99f) {
+                    splitSeparation.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = (0.74f - springiness * 0.20f).coerceIn(0.48f, 0.78f),
+                            stiffness = 460f + springiness * 120f
+                        )
+                    )
+                }
+            }
+            wasSplit && !isSplitTarget -> {
+                prevSplitPrimaryId = null
+                prevSplitSecondaryId = null
+                splitSeparation.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 125, easing = FastOutSlowInEasing)
+                )
+                activeSplitBubble = null
+            }
+        }
+    }
+
+    val displayedSplitBubble = if (isSplitTarget && liveRenderedSecondary != null) liveRenderedSecondary else activeSplitBubble
+    val splitGapDp = 8.dp
+    val bubbleWidthDp = if (displayedSplitBubble is IslandActivity.DownloadProgress) 54.dp else settings.pillHeightDp.dp
+    val splitProgress = splitSeparation.value.coerceAtLeast(0f)
+    val trailingSlotWidthDp = (splitGapDp + bubbleWidthDp) * splitProgress
+
     CompositionLocalProvider(LocalAppStrings provides EnglishStrings) {
         AnimatedVisibility(
             visible = morphMode != IslandPresentationMode.HIDDEN,
-            enter = fadeIn(tween(180)) + scaleIn(
-                initialScale = 0.82f,
+            enter = fadeIn(tween(140)) + scaleIn(
+                initialScale = 0.84f,
                 transformOrigin = TransformOrigin(0.5f, 0f),
-                animationSpec = spring(dampingRatio = visibilityDamping, stiffness = 380f)
+                animationSpec = spring(dampingRatio = visibilityDamping, stiffness = 500f)
             ),
-            exit = fadeOut(tween(160)) + scaleOut(
-                targetScale = 0.82f,
+            exit = fadeOut(tween(120)) + scaleOut(
+                targetScale = 0.84f,
                 transformOrigin = TransformOrigin(0.5f, 0f),
-                animationSpec = spring(dampingRatio = collapseDamping, stiffness = 360f)
+                animationSpec = spring(dampingRatio = collapseDamping, stiffness = 540f)
             ),
             modifier = modifier
         ) {
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val outerBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && outerMotionBlurDp > 0.2f) {
-                    Modifier.blur(outerMotionBlurDp.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                } else {
-                    Modifier
+            Box {
+                if (displayedSplitBubble != null && splitProgress in 0.04f..0.82f) {
+                    Canvas(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .zIndex(0f)
+                    ) {
+                        if (abs(dragOffsetX.value) < 2f && abs(dragOffsetY.value) < 2f) {
+                            val mainW = animatedWidth.toPx()
+                            val pillH = settings.pillHeightDp.dp.toPx()
+                            val bubbleW = bubbleWidthDp.toPx()
+                            val trailingW = trailingSlotWidthDp.toPx()
+                            val leftX = (mainW - pillH * 0.44f).coerceAtLeast(0f)
+                            val rightX = (mainW + trailingW - bubbleW * 0.56f).coerceAtLeast(leftX + 2f)
+                            val midX = (leftX + rightX) * 0.5f
+                            val pinch = ((splitProgress - 0.10f) / 0.72f).coerceIn(0f, 1f)
+                            val waistIndent = pillH * (0.04f + 0.39f * pinch * pinch)
+                            val bridgeAlpha = (1f - ((splitProgress - 0.68f) / 0.14f).coerceIn(0f, 1f))
+                            bridgePath.reset()
+                            bridgePath.moveTo(leftX, 0f)
+                            bridgePath.cubicTo(
+                                (leftX + midX) * 0.5f, 0f,
+                                midX, waistIndent,
+                                midX, waistIndent
+                            )
+                            bridgePath.cubicTo(
+                                midX, waistIndent,
+                                (midX + rightX) * 0.5f, 0f,
+                                rightX, 0f
+                            )
+                            bridgePath.lineTo(rightX, pillH)
+                            bridgePath.cubicTo(
+                                (midX + rightX) * 0.5f, pillH,
+                                midX, pillH - waistIndent,
+                                midX, pillH - waistIndent
+                            )
+                            bridgePath.cubicTo(
+                                midX, pillH - waistIndent,
+                                (leftX + midX) * 0.5f, pillH,
+                                leftX, pillH
+                            )
+                            bridgePath.close()
+                            drawPath(bridgePath, color = IslandPureBlack.copy(alpha = bridgeAlpha))
+                        }
+                    }
                 }
-                val pillShape = RoundedCornerShape(animatedCorner)
-                Box(
-                    modifier = Modifier
-                        .onGloballyPositioned { coords ->
-                            boundsReporter?.invoke(coords.boundsInWindow())
-                        }
-                        .graphicsLayer {
-                            val dx = dragOffsetX.value
-                            val dy = dragOffsetY.value
-                            val swipeAlpha = if (isDismissedOffscreen) {
-                                0f
-                            } else {
-                                (1f - (abs(dx) / (dismissThresholdPx * 2.0f))).coerceIn(0f, 1f)
+                Row(
+                    verticalAlignment = Alignment.Top
+                ) {
+                    val pillShape = RoundedCornerShape(animatedCorner)
+                    val isMultiNotifTarget = targetPrimary is IslandActivity.Notification &&
+                        state.notificationQueue.size > 1
+                    Box(
+                        modifier = Modifier
+                            .zIndex(2f)
+                            .onGloballyPositioned { coords ->
+                                boundsReporter?.invoke(coords.boundsInWindow())
                             }
-                            val dragScale = (1f - (abs(dx) / (dismissThresholdPx * 6f))).coerceIn(0.86f, 1f)
-                            val totalScale = dragScale * openScaleBounce.value
-                            translationX = dx
-                            translationY = dy
-                            alpha = swipeAlpha
-                            scaleX = totalScale
-                            scaleY = totalScale
-                            transformOrigin = TransformOrigin(0.5f, 0f)
-                        }
-                        .width(animatedWidth)
-                        .height(animatedHeight)
-                        .shadow(
-                            elevation = if (morphMode == IslandPresentationMode.EXPANDED) 2.dp else 1.dp,
-                            shape = pillShape,
-                            ambientColor = Color.Black.copy(alpha = 0.14f),
-                            spotColor = Color.Black.copy(alpha = 0.18f)
-                        )
-                        .then(outerBlurModifier)
-                        .clip(pillShape)
-                        .background(IslandPureBlack)
+                            .graphicsLayer {
+                                val dx = dragOffsetX.value
+                                val dy = dragOffsetY.value
+                                val isStackCyclePull = isMultiNotifTarget && dx < 0f
+                                val swipeAlpha = when {
+                                    isDismissedOffscreen -> 0f
+                                    isStackCyclePull -> 1f
+                                    else -> (1f - (abs(dx) / (dismissThresholdPx * 2.0f))).coerceIn(0f, 1f)
+                                }
+                                val dragScale = if (isStackCyclePull) {
+                                    1f
+                                } else {
+                                    (1f - (abs(dx) / (dismissThresholdPx * 6f))).coerceIn(0.86f, 1f)
+                                }
+                                val totalScale = dragScale * openScaleBounce.value
+                                translationX = dx
+                                translationY = dy
+                                alpha = swipeAlpha
+                                scaleX = totalScale
+                                scaleY = totalScale
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                            }
+                            .width(animatedWidth)
+                            .height(animatedHeight)
+                            .shadow(
+                                elevation = if (morphMode == IslandPresentationMode.EXPANDED) 2.dp else 1.dp,
+                                shape = pillShape,
+                                ambientColor = Color.Black.copy(alpha = 0.14f),
+                                spotColor = Color.Black.copy(alpha = 0.18f)
+                            )
+                            .clip(pillShape)
+                            .background(IslandPureBlack)
                         .then(
                             when {
                                 settings.enableEventOutline &&
@@ -619,29 +776,64 @@ fun DynamicIslandView(
                             val isMultiNotifStack = targetPrimary is IslandActivity.Notification &&
                                 state.notificationQueue.size > 1
                             var lockAxis = 0
+                            var accumX = 0f
+                            var accumY = 0f
+                            var rawDragX = 0f
+                            var rawDragY = 0f
                             detectDragGestures(
                                 onDragStart = {
                                     lockAxis = 0
+                                    accumX = 0f
+                                    accumY = 0f
+                                    rawDragX = 0f
+                                    rawDragY = 0f
                                     hapticCrossedThreshold = false
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     if (lockAxis == 0) {
-                                        lockAxis = if (abs(dragAmount.x) >= abs(dragAmount.y)) 1 else 2
+                                        accumX += dragAmount.x
+                                        accumY += dragAmount.y
+                                        if (hypot(accumX, accumY) >= directionSlopPx) {
+                                            lockAxis = if (abs(accumX) >= abs(accumY)) 1 else 2
+                                            rawDragX = accumX
+                                            rawDragY = accumY
+                                        }
+                                    } else if (lockAxis == 1) {
+                                        rawDragX += dragAmount.x
+                                    } else if (lockAxis == 2) {
+                                        rawDragY += dragAmount.y
                                     }
+                                    if (lockAxis == 0) return@detectDragGestures
                                     scope.launch {
                                         if (lockAxis == 1) {
-                                            val nextX = dragOffsetX.value + dragAmount.x
-                                            dragOffsetX.snapTo(nextX)
-                                            if (!hapticCrossedThreshold && abs(nextX) >= dismissThresholdPx) {
-                                                hapticCrossedThreshold = true
-                                                if (settings.enableHaptics) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (isMultiNotifStack && rawDragX < 0f) {
+                                                // Notification stack: swipe left = elastic pull to flip to next notification
+                                                val visualPullX = (rawDragX * 0.42f).coerceIn(-maxCyclePullPx, 0f)
+                                                dragOffsetX.snapTo(visualPullX)
+                                                if (!hapticCrossedThreshold && rawDragX <= -cycleThresholdPx) {
+                                                    hapticCrossedThreshold = true
+                                                    if (settings.enableHaptics) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            } else {
+                                                // Notification stack swipe right (dismiss) or standard event swipe (left/right dismiss)
+                                                val nextX = if (isMultiNotifStack) rawDragX.coerceAtLeast(0f) else rawDragX
+                                                dragOffsetX.snapTo(nextX)
+                                                if (!hapticCrossedThreshold &&
+                                                    ((isMultiNotifStack && nextX >= dismissThresholdPx) ||
+                                                        (!isMultiNotifStack && abs(nextX) >= dismissThresholdPx))
+                                                ) {
+                                                    hapticCrossedThreshold = true
+                                                    if (settings.enableHaptics) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
                                                 }
                                             }
                                         } else {
                                             val maxDown = if (isMultiNotifStack) 86f else 16f
-                                            val nextY = (dragOffsetY.value + dragAmount.y).coerceIn(-90f, maxDown)
+                                            val nextY = rawDragY.coerceIn(-90f, maxDown)
                                             dragOffsetY.snapTo(nextY)
                                             if (isMultiNotifStack && !hapticCrossedThreshold && abs(nextY) >= collapseThresholdPx) {
                                                 hapticCrossedThreshold = true
@@ -654,51 +846,67 @@ fun DynamicIslandView(
                                 },
                                 onDragEnd = {
                                     scope.launch {
-                                        if (lockAxis == 1 && abs(dragOffsetX.value) >= dismissThresholdPx) {
-                                            val exitDir = sign(dragOffsetX.value)
+                                        if (lockAxis == 1 && isMultiNotifStack && rawDragX <= -cycleThresholdPx) {
+                                            callbacks.onNextNotificationInStack()
+                                            dragOffsetX.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.72f, stiffness = 520f)
+                                            )
+                                        } else if (lockAxis == 1 &&
+                                            ((isMultiNotifStack && rawDragX >= dismissThresholdPx) ||
+                                                (!isMultiNotifStack && abs(rawDragX) >= dismissThresholdPx))
+                                        ) {
+                                            val exitDir = if (isMultiNotifStack) 1f else sign(rawDragX)
                                             dragOffsetX.animateTo(
                                                 targetValue = exitDir * 560f,
                                                 animationSpec = tween(170, easing = emergeEasing)
                                             )
                                             isDismissedOffscreen = true
                                             callbacks.onSwipeDismiss()
-                                        } else if (lockAxis == 2 && isMultiNotifStack && dragOffsetY.value <= -collapseThresholdPx) {
+                                            if (isMultiNotifStack) {
+                                                dragOffsetX.snapTo(0f)
+                                                dragOffsetY.snapTo(0f)
+                                                isDismissedOffscreen = false
+                                                contentRevealAlpha.snapTo(0f)
+                                                contentRevealOffsetPx.snapTo(0f)
+                                                contentRevealAlpha.animateTo(1f, tween(180, easing = emergeEasing))
+                                            }
+                                        } else if (lockAxis == 2 && targetMode == IslandPresentationMode.EXPANDED && rawDragY <= -collapseThresholdPx) {
+                                            dragOffsetY.animateTo(0f, spring(stiffness = 500f))
+                                            callbacks.onCollapse()
+                                        } else if (lockAxis == 2 && isMultiNotifStack && rawDragY <= -collapseThresholdPx) {
                                             dragOffsetY.animateTo(0f, spring(stiffness = 500f))
                                             callbacks.onNextNotificationInStack()
-                                        } else if (lockAxis == 2 && isMultiNotifStack && dragOffsetY.value >= collapseThresholdPx) {
+                                        } else if (lockAxis == 2 && isMultiNotifStack && rawDragY >= collapseThresholdPx) {
                                             dragOffsetY.animateTo(0f, spring(stiffness = 500f))
                                             callbacks.onPreviousNotificationInStack()
-                                        } else if (lockAxis == 2 && dragOffsetY.value <= -collapseThresholdPx) {
+                                        } else if (lockAxis == 2 && rawDragY <= -collapseThresholdPx) {
                                             dragOffsetY.animateTo(0f, spring(stiffness = 500f))
-                                            if (targetMode == IslandPresentationMode.EXPANDED) {
-                                                callbacks.onCollapse()
-                                            } else {
-                                                callbacks.onSwipeDismiss()
-                                            }
+                                            callbacks.onSwipeDismiss()
                                         } else {
-                                        launch {
-                                            dragOffsetX.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.60f, stiffness = 460f)
-                                            )
-                                        }
-                                        launch {
-                                            dragOffsetY.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.60f, stiffness = 460f)
-                                            )
+                                            launch {
+                                                dragOffsetX.animateTo(
+                                                    0f,
+                                                    spring(dampingRatio = 0.60f, stiffness = 460f)
+                                                )
+                                            }
+                                            launch {
+                                                dragOffsetY.animateTo(
+                                                    0f,
+                                                    spring(dampingRatio = 0.60f, stiffness = 460f)
+                                                )
+                                            }
                                         }
                                     }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        dragOffsetX.animateTo(0f, spring())
+                                        dragOffsetY.animateTo(0f, spring())
+                                    }
                                 }
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    dragOffsetX.animateTo(0f, spring())
-                                    dragOffsetY.animateTo(0f, spring())
-                                }
-                            }
-                        )
-                    }
+                            )
+                        }
                     .combinedClickable(
                         onClick = {
                             if (settings.enableHaptics) {
@@ -730,7 +938,7 @@ fun DynamicIslandView(
                         )
                 )
 
-                val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effectiveContentBlurDp > 0.3f) {
+                val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effectiveContentBlurDp >= 0.5f) {
                     Modifier.blur(effectiveContentBlurDp.dp)
                 } else {
                     Modifier
@@ -760,27 +968,22 @@ fun DynamicIslandView(
                 }
             }
 
-            // Secondary Detached Bubble (iOS Split Dual-Activity)
-            AnimatedVisibility(
-                visible = morphMode == IslandPresentationMode.SPLIT && liveRenderedSecondary != null,
-                enter = scaleIn(
-                    initialScale = 0.56f,
-                    transformOrigin = TransformOrigin(0f, 0.5f),
-                    animationSpec = spring(dampingRatio = visibilityDamping, stiffness = 380f)
-                ) + fadeIn(tween(160)),
-                exit = scaleOut(
-                    targetScale = 0.58f,
-                    transformOrigin = TransformOrigin(0f, 0.5f),
-                    animationSpec = spring(dampingRatio = collapseDamping, stiffness = 360f)
-                ) + fadeOut(tween(140))
-            ) {
-                liveRenderedSecondary?.let { sec ->
+            // Secondary Detached Bubble with Liquid Metaball Bridge
+            if (displayedSplitBubble != null && splitProgress > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .zIndex(1f)
+                        .width(trailingSlotWidthDp)
+                        .height(settings.pillHeightDp.dp)
+                        .wrapContentWidth(align = Alignment.End, unbounded = true),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
                     SecondaryBubble(
-                        activity = sec,
+                        activity = displayedSplitBubble,
                         height = settings.pillHeightDp.dp,
                         enableOutline = settings.enableEventOutline,
                         outlineColor = if (settings.outlineUseEventColor) {
-                            activityAccentColor(sec)
+                            activityAccentColor(displayedSplitBubble)
                         } else {
                             Color(settings.outlineCustomColorArgb)
                         },
@@ -793,9 +996,18 @@ fun DynamicIslandView(
                             callbacks.onSecondaryTap()
                         },
                         onSwipeLeft = callbacks::onSecondarySwipeLeft,
-                        onSwipeDown = callbacks::onSecondarySwipeDown
+                        onSwipeDown = callbacks::onSecondarySwipeDown,
+                        modifier = Modifier.graphicsLayer {
+                            val clamped = splitProgress.coerceIn(0f, 1f)
+                            val bubbleScale = 0.74f + 0.26f * clamped
+                            scaleX = bubbleScale
+                            scaleY = bubbleScale
+                            alpha = (clamped * 3.5f).coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                        }
                     )
                 }
+            }
             }
             }
         }
@@ -818,9 +1030,17 @@ private fun IslandAnimatedBody(
     AnimatedContent(
         targetState = bodyTargetKey,
         transitionSpec = {
-            val enter = fadeIn(tween(150))
-            val exit = fadeOut(tween(110))
-            (enter togetherWith exit).using(SizeTransform(clip = true))
+            val enter = fadeIn(tween(145, easing = FastOutSlowInEasing)) +
+                scaleIn(
+                    initialScale = 0.90f,
+                    animationSpec = tween(165, easing = FastOutSlowInEasing)
+                )
+            val exit = fadeOut(tween(90, easing = FastOutSlowInEasing)) +
+                scaleOut(
+                    targetScale = 0.90f,
+                    animationSpec = tween(90, easing = FastOutSlowInEasing)
+                )
+            enter togetherWith exit
         },
         label = "island_content"
     ) { (currentMode, _, _) ->
@@ -1354,7 +1574,8 @@ private fun SecondaryBubble(
     enableHaptics: Boolean,
     onClick: () -> Unit,
     onSwipeLeft: () -> Unit,
-    onSwipeDown: () -> Unit
+    onSwipeDown: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val strings = EnglishStrings
     val haptics = LocalHapticFeedback.current
@@ -1375,7 +1596,7 @@ private fun SecondaryBubble(
         else -> height
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .graphicsLayer {
                 val vy = visualY.value
                 val pullScale = 1f + (vy / (visualMaxDownPx * 8f)).coerceIn(0f, 0.12f)
@@ -1599,20 +1820,16 @@ private fun ToastIslandContent(
     val strings = EnglishStrings
     when (primary) {
         is IslandActivity.Notification -> {
-            var previousIndex by remember { mutableIntStateOf(state.currentNotificationIndex) }
-            val slideDirection = if (state.currentNotificationIndex >= previousIndex) 1 else -1
-            LaunchedEffect(primary.id, state.currentNotificationIndex) {
-                previousIndex = state.currentNotificationIndex
-            }
+            val dir = if (state.notificationCycleDirection >= 0) 1 else -1
             AnimatedContent(
                 targetState = primary,
                 contentKey = { it.id },
                 transitionSpec = {
-                    val dir = slideDirection
-                    (slideInVertically(tween(220, easing = FastOutSlowInEasing)) { h -> dir * (h / 3) } +
-                        fadeIn(tween(200))) togetherWith
-                        (slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { h -> -dir * (h / 3) } +
-                            fadeOut(tween(160)))
+                    (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { w -> dir * (w / 3) } +
+                        fadeIn(tween(190))) togetherWith
+                        (slideOutHorizontally(tween(170, easing = FastOutSlowInEasing)) { w -> -dir * (w / 3) } +
+                            fadeOut(tween(150))) using
+                        SizeTransform(clip = true)
                 },
                 label = "notif_stack_toast_switch"
             ) { currentNotif ->
@@ -2364,14 +2581,32 @@ private fun ExpandedIslandContent(
     when (primary) {
         is IslandActivity.Media -> ExpandedMediaContent(primary, callbacks)
         is IslandActivity.Navigation -> ExpandedNavigationContent(primary, callbacks)
-        is IslandActivity.Notification -> ExpandedNotificationContent(
-            notif = primary,
-            activeReply = activeReplyAction,
-            queueSize = state.notificationQueue.size,
-            currentIndex = state.currentNotificationIndex,
-            isPriority = state.isCurrentNotificationPriority,
-            callbacks = callbacks
-        )
+        is IslandActivity.Notification -> {
+            val dir = if (state.notificationCycleDirection >= 0) 1 else -1
+            AnimatedContent(
+                targetState = primary,
+                contentKey = { it.id },
+                transitionSpec = {
+                    (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { w -> dir * (w / 3) } +
+                        fadeIn(tween(190))) togetherWith
+                        (slideOutHorizontally(tween(170, easing = FastOutSlowInEasing)) { w -> -dir * (w / 3) } +
+                            fadeOut(tween(150))) using
+                        SizeTransform(clip = true)
+                },
+                label = "notif_stack_expanded_switch"
+            ) { currentNotif ->
+                val currentIdx = state.notificationQueue.indexOfFirst { it.id == currentNotif.id }
+                    .let { if (it >= 0) it else state.currentNotificationIndex }
+                ExpandedNotificationContent(
+                    notif = currentNotif,
+                    activeReply = activeReplyAction,
+                    queueSize = state.notificationQueue.size,
+                    currentIndex = currentIdx,
+                    isPriority = state.isCurrentNotificationPriority,
+                    callbacks = callbacks
+                )
+            }
+        }
         is IslandActivity.ScreenRecording -> ExpandedScreenRecordingContent(primary, callbacks)
         is IslandActivity.VoiceMemo -> ExpandedVoiceMemoContent(primary, callbacks)
         is IslandActivity.DownloadProgress -> ExpandedDownloadContent(primary, callbacks)

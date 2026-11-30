@@ -1,6 +1,6 @@
 {
   "name": "Dynamic Island",
-  "description": "Interactive iOS-style Dynamic Island for Android with live notifications, system indicators, and real-time media controls.",
+  "description": "Интерактивный Dynamic Island в стиле iOS для Android с отображением уведомлений, системных индикаторов и медиаплеера в реальном времени.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

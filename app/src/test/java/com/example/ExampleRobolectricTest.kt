@@ -612,4 +612,81 @@ class ExampleRobolectricTest {
         engine.onForegroundPackageChanged(launcherPkg)
         assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
     }
+
+    @Test
+    fun `notification stack tracks cycle direction forward and backward`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = IslandStateEngine(context, SettingsRepository(context))
+
+        engine.triggerTestNotificationStack()
+        assertEquals(1, engine.uiState.value.notificationCycleDirection)
+
+        engine.previousNotificationInStack()
+        assertEquals(-1, engine.uiState.value.notificationCycleDirection)
+
+        engine.nextNotificationInStack()
+        assertEquals(1, engine.uiState.value.notificationCycleDirection)
+
+        engine.previousNotificationInStack()
+        assertEquals(-1, engine.uiState.value.notificationCycleDirection)
+
+        engine.onNotificationPosted(
+            IslandActivity.Notification(
+                id = "new_notif",
+                packageName = "org.telegram.messenger",
+                appName = "Telegram",
+                title = "Ping",
+                text = "Hello",
+                isSimulated = true
+            )
+        )
+        assertEquals(1, engine.uiState.value.notificationCycleDirection)
+    }
+
+    @Test
+    fun `dismissed paused media stays hidden when metadata updates while paused and returns on play`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = IslandStateEngine(context, SettingsRepository(context))
+
+        engine.onMediaUpdated(
+            IslandActivity.Media(
+                id = "real_media",
+                packageName = "com.spotify.music",
+                trackTitle = "Track One",
+                artist = "Artist One",
+                isPlaying = true,
+                isSimulated = false
+            )
+        )
+        assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
+
+        engine.onSwipeDismiss()
+        assertNull(engine.uiState.value.primaryActivity)
+
+        // Paused metadata refresh from background session must not resurrect dismissed player
+        engine.onMediaUpdated(
+            IslandActivity.Media(
+                id = "real_media",
+                packageName = "com.spotify.music",
+                trackTitle = "Track Two",
+                artist = "Artist Two",
+                isPlaying = false,
+                isSimulated = false
+            )
+        )
+        assertNull(engine.uiState.value.primaryActivity)
+
+        // Only actual playback makes the player surface again
+        engine.onMediaUpdated(
+            IslandActivity.Media(
+                id = "real_media",
+                packageName = "com.spotify.music",
+                trackTitle = "Track Two",
+                artist = "Artist Two",
+                isPlaying = true,
+                isSimulated = false
+            )
+        )
+        assertTrue(engine.uiState.value.primaryActivity is IslandActivity.Media)
+    }
 }
